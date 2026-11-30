@@ -48,6 +48,8 @@ function initWeekendState(roundNum, userTeamId, drivers) {
     sprintResults: null,
     quali: null,
     preRaceStrategy: createDefaultPreRaceStrategy(track),
+    raceWeatherPlan: null,
+    sprintWeatherPlan: null,
     race: null,
     results: null
   };
@@ -316,15 +318,17 @@ function getFpTelemetryPreview(w, slotKey) {
 function computeCarPaceScore(driver, team, track, setupConf = 65, isWet = false, sessionMode = 'race') {
   const mood = getMoodMeta(driver.mood);
   const isSprintMode = sessionMode === 'sprint' || sessionMode === 'sprint_quali';
+  const carNum = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(driver.id) : 1;
+  const carSpecs = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(team.id, carNum) : team;
 
   // Nella Sprint (poca benzina e niente gestione lunga), Aero + PU e velocità pura pesano di più rispetto a Telaio/Consumo gomme
   const baseCar = isSprintMode
-    ? (team.aero * 0.40 + team.pu * 0.38 + team.chassis * 0.22)
-    : (team.aero * 0.36 + team.pu * 0.34 + team.chassis * 0.30);
+    ? (carSpecs.aero * 0.40 + carSpecs.pu * 0.38 + carSpecs.chassis * 0.22)
+    : (carSpecs.aero * 0.36 + carSpecs.pu * 0.34 + carSpecs.chassis * 0.30);
 
   const trackDnaBonus = isSprintMode
-    ? ((track.downforce - 5) * ((team.aero - 80) * 0.045) + (track.topSpeed - 5) * ((team.pu - 80) * 0.055))
-    : ((track.downforce - 5) * ((team.aero - 80) * 0.04) + (track.topSpeed - 5) * ((team.pu - 80) * 0.04));
+    ? ((track.downforce - 5) * ((carSpecs.aero - 80) * 0.045) + (track.topSpeed - 5) * ((carSpecs.pu - 80) * 0.055))
+    : ((track.downforce - 5) * ((carSpecs.aero - 80) * 0.04) + (track.topSpeed - 5) * ((carSpecs.pu - 80) * 0.04));
 
   const driverSkill = isSprintMode
     ? (driver.pace * 0.58 + driver.cons * 0.27 + driver.tyreMgmt * 0.15)
@@ -496,8 +500,8 @@ function initLiveQualifyingSession(isSprint = false) {
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
   const stages = isSprint ? SPRINT_QUALI_STAGES : QUALI_STAGES;
   const isWet = Math.random() < (isSprint ? track.rainChance * 0.85 : track.rainChance);
-  // Con la sola FP1 prima della Sprint Quali la pista è leggermente più verde
-  const initialGrip = isSprint ? (isWet ? 38 : 46) : (isWet ? 42 : 54);
+  // Pista più gommata rispetto al passato, così sull'asciutto Q3 arriva al 95–100%
+  const initialGrip = isSprint ? (isWet ? 40 : 56) : (isWet ? 44 : 60);
   const defaultTyre = isWet ? 'I' : (stages[0].mandatoryDryTyre || 'S');
 
   const participants = gameState.drivers.filter(d => d.teamId).map((d, idx) => {
@@ -709,10 +713,10 @@ function tickLiveQualifying(dtSec) {
   const stageObj = stages[q.stageIndex] || stages[0];
   const elapsedInStage = stageObj.durationSec - q.timeLeftSec;
   const carsOnTrack = activeList.filter(p => p.status !== 'pit').length;
-  const maxGripForConditions = q.isWet ? 64 : 100;
-  if (carsOnTrack > 0 && (q.trackGrip || 50) < maxGripForConditions) {
-    const gripGain = simDelta * (0.012 + carsOnTrack * 0.0022);
-    q.trackGrip = Math.min(maxGripForConditions, Number(((q.trackGrip || 50) + gripGain).toFixed(1)));
+  const maxGripForStage = q.isWet ? 64 : (q.stageIndex === 0 ? 82 : (q.stageIndex === 1 ? 92 : 100));
+  if (carsOnTrack > 0 && (q.trackGrip || 56) < maxGripForStage) {
+    const gripGain = simDelta * (0.010 + carsOnTrack * 0.0020);
+    q.trackGrip = Math.min(maxGripForStage, Number(((q.trackGrip || 56) + gripGain).toFixed(1)));
   }
 
   const minReleaseLeft = q.isSprint ? 105 : 130;
@@ -781,7 +785,14 @@ function skipToEndOfCurrentQualiStage() {
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
   if (!q || q.stageFinished) return;
   const stageObj = stages[q.stageIndex] || stages[0];
-  q.trackGrip = Math.min(q.isWet ? 64 : 100, Number(((q.trackGrip || 54) + 12).toFixed(1)));
+  if (q.isWet) {
+    q.trackGrip = Math.min(64, Number(((q.trackGrip || 42) + 8).toFixed(1)));
+  } else {
+    const stageStep = q.stageIndex === 0 ? 18 : (q.stageIndex === 1 ? 15 : 13);
+    const stageMinTarget = q.stageIndex === 0 ? 78 : (q.stageIndex === 1 ? 89 : 97);
+    const nextGrip = Math.max(stageMinTarget, (q.trackGrip || 60) + stageStep);
+    q.trackGrip = Math.min(100, Number(nextGrip.toFixed(1)));
+  }
   q.participants.filter(p => !p.eliminatedIn).forEach(p => {
     if (p.bestLapSec >= 900 || p.status !== 'pit') {
       if (!p.isUser) {
@@ -904,6 +915,9 @@ function advanceToNextQualiStage() {
   q.timeLeftSec = nextStage.durationSec;
   q.stageFinished = false;
   q.paused = false;
+  if (!q.isWet) {
+    q.trackGrip = Math.min(100, Number(((q.trackGrip || 76) + 2.5).toFixed(1)));
+  }
 
   q.participants.filter(p => !p.eliminatedIn).forEach((p, idx) => {
     p.bestLapSec = 999;
@@ -1010,21 +1024,76 @@ function buildRaceWeatherPlan(track, initialWet, totalLaps, isSprint = false) {
   const rainProb = Math.min(0.68, (track?.rainChance || 0.1) * (isSprint ? 0.95 : 1.15));
   if (initialWet) {
     const heavy = Math.random() < 0.35;
-    if (Math.random() < 0.45 && totalLaps >= 18) {
-      const endLap = Math.max(6, Math.round(totalLaps * (0.45 + Math.random() * 0.25)));
-      return { type: 'rain_clearing', changeLap: 0, endLap, heavy };
+    if (Math.random() < 0.48 && totalLaps >= 16) {
+      const endLap = Math.max(6, Math.round(totalLaps * (0.42 + Math.random() * 0.28)));
+      return { type: 'rain_clearing', changeLap: 0, endLap, heavy, rainProbPct: Math.round(rainProb * 100) };
     }
-    return { type: 'steady_wet', changeLap: 0, endLap: 999, heavy };
+    return { type: 'steady_wet', changeLap: 0, endLap: 999, heavy, rainProbPct: Math.round(rainProb * 100) };
   }
 
   if (Math.random() < rainProb && totalLaps >= 16) {
     const changeLap = Math.max(4, Math.min(totalLaps - 5, Math.round(totalLaps * (0.28 + Math.random() * 0.36))));
-    const duration = isSprint ? (5 + Math.floor(Math.random() * 6)) : (7 + Math.floor(Math.random() * 10));
+    const duration = isSprint ? (5 + Math.floor(Math.random() * 6)) : (7 + Math.floor(Math.random() * 11));
     const endLap = changeLap + duration < totalLaps - 3 ? changeLap + duration : 999;
-    return { type: 'rain_coming', changeLap, endLap, heavy: Math.random() < 0.32 };
+    return { type: 'rain_coming', changeLap, endLap, heavy: Math.random() < 0.34, rainProbPct: Math.round(rainProb * 100) };
   }
 
-  return { type: 'steady_dry', changeLap: 999, endLap: 999, heavy: false };
+  return { type: 'steady_dry', changeLap: 999, endLap: 999, heavy: false, rainProbPct: Math.round(rainProb * 100) };
+}
+
+function ensurePreRaceWeatherPlan(track, isSprint = false) {
+  const w = gameState?.weekend;
+  if (!w) return buildRaceWeatherPlan(track, false, track?.laps || 56, isSprint);
+  const key = isSprint ? 'sprintWeatherPlan' : 'raceWeatherPlan';
+  const totalLaps = isSprint ? getSprintLaps(track) : (track?.laps || 56);
+  const initialWet = isSprint ? !!w.sprintQuali?.isWet : !!w.quali?.isWet;
+  if (!w[key]) {
+    w[key] = buildRaceWeatherPlan(track, initialWet, totalLaps, isSprint);
+  }
+  return w[key];
+}
+
+function getPreRaceWeatherForecastSummary(plan, totalLaps, isSprint = false) {
+  const wp = plan || { type: 'steady_dry', changeLap: 999, endLap: 999, heavy: false, rainProbPct: 10 };
+  if (wp.type === 'steady_wet') {
+    return {
+      startLabel: wp.heavy ? '⛈️ Pioggia forte' : '🌧️ Bagnato',
+      midLabel: wp.heavy ? '⛈️ Pioggia forte' : '🌧️ Pioggia costante',
+      endLabel: '🌧️ Finale bagnato',
+      headline: `Pioggia persistente attesa per tutta la ${isSprint ? 'Sprint' : 'gara'} (${wp.heavy ? 'rischio Full Wet' : 'finestra Intermedie'}).`,
+      tone: 'text-sky-300',
+      borderTone: 'border-sky-500/50 bg-sky-950/30'
+    };
+  }
+  if (wp.type === 'rain_clearing') {
+    return {
+      startLabel: wp.heavy ? '⛈️ Partenza bagnata' : '🌧️ Partenza bagnata',
+      midLabel: wp.endLap <= Math.round(totalLaps * 0.55) ? `🌤️ Schiarita ~G${wp.endLap}` : '🌦️ Pioggia leggera',
+      endLabel: '☀️ Pista in asciugatura',
+      headline: `Partenza su pista bagnata, schiarita attesa intorno al giro ${wp.endLap}: possibile passaggio a Slick!`,
+      tone: 'text-amber-300',
+      borderTone: 'border-amber-500/50 bg-amber-950/30'
+    };
+  }
+  if (wp.type === 'rain_coming') {
+    const endTxt = wp.endLap < totalLaps ? ` fino a ~G${wp.endLap}` : ' fino al traguardo';
+    return {
+      startLabel: '☀️ Partenza asciutta',
+      midLabel: `${wp.heavy ? '⛈️' : '🌧️'} Rovescio ~G${wp.changeLap}`,
+      endLabel: wp.endLap < totalLaps ? '🌤️ Ritorno asciutto' : '🌧️ Finale bagnato',
+      headline: `Radar Meteo: ${wp.heavy ? 'temporale forte' : 'pioggia'} probabile attorno al giro ${wp.changeLap}${endTxt} (affidabilità ~85%).`,
+      tone: 'text-amber-300',
+      borderTone: 'border-amber-500/50 bg-amber-950/30'
+    };
+  }
+  return {
+    startLabel: '☀️ Asciutto',
+    midLabel: '☀️ Sereno',
+    endLabel: '☀️ Asciutto',
+    headline: `Previsione serena e stabile su tutta la durata (${wp.rainProbPct || 5}% rischio pioggia marginale).`,
+    tone: 'text-emerald-300',
+    borderTone: 'border-emerald-500/40 bg-emerald-950/20'
+  };
 }
 
 function getRaceWeatherRadar(race) {
@@ -1032,20 +1101,33 @@ function getRaceWeatherRadar(race) {
   const wp = race.weatherPlan || { type: 'steady_dry', changeLap: 999, endLap: 999, heavy: false };
   const lap = race.currentLap || 0;
   const total = race.totalLaps || 56;
+  const wetness = Math.round(race.trackWetness ?? (race.isWet ? 45 : 0));
+  const rainInt = race.rainIntensity ?? (race.isWet ? (wp.heavy ? 2 : 1) : 0);
 
-  if (race.isWet) {
+  if (rainInt > 0) {
+    const zoneHint = wetness >= 62 ? 'zona Full Wet (W)' : (wetness >= 20 ? 'zona Intermedie (I)' : 'asfalto umido, Slick ancora veloci');
     if (wp.endLap < total && lap < wp.endLap) {
       const inLaps = Math.max(1, wp.endLap - lap);
       return {
-        label: wp.heavy ? 'Pioggia Forte' : 'Pioggia',
-        detail: `Schiarita tra ~${inLaps} giri (G${wp.endLap})`,
+        label: rainInt === 2 ? 'Pioggia Forte' : 'Pioggia',
+        detail: `Schiarita tra ~${inLaps}g (G${wp.endLap}) · Acqua ${wetness}% (${zoneHint})`,
         tone: 'text-sky-300'
       };
     }
     return {
-      label: wp.heavy ? 'Pioggia Forte' : 'Pioggia',
-      detail: 'Asfalto bagnato fino al traguardo',
+      label: rainInt === 2 ? 'Pioggia Forte' : 'Pioggia',
+      detail: `Pioggia continua · Acqua ${wetness}% (${zoneHint})`,
       tone: 'text-sky-300'
+    };
+  }
+
+  if (wetness > 2) {
+    return {
+      label: wetness >= 20 ? 'In Asciugatura' : 'Umido',
+      detail: wetness >= 20
+        ? `Pista in asciugatura (${wetness}% acqua): crossover Slick vicino (<20%)`
+        : `Traiettoria quasi asciutta (${wetness}% acqua): Slick già vantaggiose!`,
+      tone: 'text-amber-300'
     };
   }
 
@@ -1061,7 +1143,7 @@ function getRaceWeatherRadar(race) {
 
   return {
     label: 'Asciutto',
-    detail: 'Cielo stabile · 0% pioggia prevista',
+    detail: 'Cielo stabile · 0% acqua in pista',
     tone: 'text-emerald-300'
   };
 }
@@ -1074,7 +1156,10 @@ function startLiveSprintRace() {
   const strat = ensureSprintStrategy(track);
   const sprintLaps = getSprintLaps(track);
   const isWet = !!w.sprintQuali?.isWet;
-  const weatherPlan = buildRaceWeatherPlan(track, isWet, sprintLaps, true);
+  const weatherPlan = ensurePreRaceWeatherPlan(track, true);
+  const initRainIntensity = isWet ? (weatherPlan.heavy ? 2 : 1) : 0;
+  const initWetness = isWet ? (weatherPlan.heavy ? 66 : 36) : 0;
+  const initGrip = isWet ? 45 : 74;
 
   const cars = baseGrid.map((g, idx) => {
     const drv = gameState.drivers.find(d => d.id === g.driverId);
@@ -1114,10 +1199,12 @@ function startLiveSprintRace() {
       pit2Tyre: 'S',
       inPit: false,
       pitTimer: 0,
+      pitDurationBase: 21.5,
+      wasPitLap: false,
       pushMode,
       retired: false,
       lastLapSec: g.bestLap,
-      bestLapSec: g.bestLap,
+      bestLapSec: 999,
       currentLapDuration: Math.max(58.0, g.bestLap + 1.4)
     };
   });
@@ -1136,6 +1223,13 @@ function startLiveSprintRace() {
     speed: 2,
     safetyCar: false,
     scLapsLeft: 0,
+    vsc: false,
+    vscLapsLeft: 0,
+    teamOrderCooldownLap: 0,
+    trackGrip: initGrip,
+    trackWetness: initWetness,
+    rainIntensity: initRainIntensity,
+    fastestLap: null,
     weather: isWet ? (weatherPlan.heavy ? 'Pioggia Forte' : 'Pioggia') : 'Asciutto',
     isWet,
     weatherPlan,
@@ -1156,7 +1250,10 @@ function startLiveRace() {
   const baseGrid = w.quali?.grid || buildGridFromQuali(track, false);
   const strat = ensurePreRaceStrategy(track);
   const isWet = !!w.quali?.isWet;
-  const weatherPlan = buildRaceWeatherPlan(track, isWet, track.laps, false);
+  const weatherPlan = ensurePreRaceWeatherPlan(track, false);
+  const initRainIntensity = isWet ? (weatherPlan.heavy ? 2 : 1) : 0;
+  const initWetness = isWet ? (weatherPlan.heavy ? 68 : 38) : 0;
+  const initGrip = isWet ? 48 : 78;
 
   const cars = baseGrid.map((g, idx) => {
     const drv = gameState.drivers.find(d => d.id === g.driverId);
@@ -1206,10 +1303,12 @@ function startLiveRace() {
       pit2Tyre,
       inPit: false,
       pitTimer: 0,
+      pitDurationBase: 21.5,
+      wasPitLap: false,
       pushMode,
       retired: false,
       lastLapSec: g.bestLap,
-      bestLapSec: g.bestLap,
+      bestLapSec: 999,
       currentLapDuration: g.bestLap + 2.5
     };
   });
@@ -1240,6 +1339,13 @@ function startLiveRace() {
     speed: 2,
     safetyCar: false,
     scLapsLeft: 0,
+    vsc: false,
+    vscLapsLeft: 0,
+    teamOrderCooldownLap: 0,
+    trackGrip: initGrip,
+    trackWetness: initWetness,
+    rainIntensity: initRainIntensity,
+    fastestLap: null,
     weather: isWet ? (weatherPlan.heavy ? 'Pioggia Forte' : 'Pioggia') : 'Asciutto',
     isWet,
     weatherPlan,
@@ -1507,9 +1613,15 @@ function computeTyreWearPerLap(car, track, race) {
   }
 
   const pushMult = car.pushMode === 'push' ? 1.26 : (car.pushMode === 'conserve' ? 0.76 : 1.0);
-  const scMult = race.safetyCar ? 0.42 : 1.0;
+  const scMult = race.safetyCar ? 0.42 : (race.vsc ? 0.55 : 1.0);
   const sprintFuelMult = race.isSprint ? 0.94 : 1.0;
-  const overheatingMult = (!race.isWet && comp.wet > 0) ? 2.1 : 1.0;
+  const wetness = Number(race.trackWetness ?? (race.isWet ? 45 : 0));
+  let overheatingMult = 1.0;
+  if (comp.wet === 1 && wetness < 15) {
+    overheatingMult = 2.05;
+  } else if (comp.wet === 2 && wetness < 42) {
+    overheatingMult = 1.85;
+  }
 
   return comp.degRate * degTrackMult * ruleDegMult * driverSkillMult * traitMult * fpDegMult * pushMult * scMult * sprintFuelMult * overheatingMult;
 }
@@ -1527,19 +1639,100 @@ function computeDynamicLapDuration(car, track, race) {
       : (wear <= 85
         ? 1.58 + (wear - 65) * 0.085
         : 3.28 + (wear - 85) * 0.22));
-  const wetMismatch = (race.isWet && comp.wet === 0)
-    ? 7.5
-    : ((!race.isWet && comp.wet > 0)
-      ? 4.8
-      : (race.isWet && race.weatherPlan?.heavy && comp.wet === 1 ? 0.95 : (race.isWet && !race.weatherPlan?.heavy && comp.wet === 2 ? 0.55 : 0)));
+
+  const wetness = Number(race.trackWetness ?? (race.isWet ? 45 : 0));
+  let wetMismatch = 0;
+  if (comp.wet === 0) {
+    if (wetness > 25) {
+      wetMismatch = 3.1 + (wetness - 25) * 0.20;
+    } else if (wetness > 12) {
+      wetMismatch = (wetness - 12) * 0.24;
+    }
+  } else if (comp.wet === 1) {
+    if (wetness < 15) {
+      wetMismatch = (15 - wetness) * 0.28;
+    } else if (wetness > 62) {
+      wetMismatch = (wetness - 62) * 0.14;
+    }
+  } else if (comp.wet === 2) {
+    if (wetness < 48) {
+      wetMismatch = (48 - wetness) * 0.20;
+    }
+  }
+
+  const grip = Number(race.trackGrip ?? (wetness >= 20 ? 55 : 85));
+  const gripPenalty = ((100 - grip) / 100) * 1.15;
+
   const sessionMode = race.isSprint ? 'sprint' : 'race';
-  const paceScore = computeCarPaceScore(drv, tm, track, 65, race.isWet, sessionMode);
+  const paceScore = computeCarPaceScore(drv, tm, track, 65, wetness >= 18, sessionMode);
   // Nella Sprint si parte scarichi di benzina: ~0.9s più veloci rispetto al passo pieno della domenica
   const sprintFuelGain = race.isSprint ? -0.90 : 0.0;
-  const scFactor = race.safetyCar ? 1.24 : 1.0;
+  const scFactor = race.safetyCar ? 1.24 : (race.vsc ? 1.18 : 1.0);
 
-  const baseSec = Math.max(58.0, track.baseLap - (paceScore - 82) * 0.13 + comp.paceBonus + pushFactor + wearPenalty + wetMismatch + sprintFuelGain + (Math.random() * 0.28 - 0.14));
+  const baseSec = Math.max(58.0, track.baseLap - (paceScore - 82) * 0.13 + comp.paceBonus + pushFactor + wearPenalty + wetMismatch + gripPenalty + sprintFuelGain + (Math.random() * 0.28 - 0.14));
   return Number((baseSec * scFactor).toFixed(3));
+}
+
+function issueTeamOrderSwap(yieldDriverId, passDriverId) {
+  const race = getActiveRaceContext();
+  if (!race || race.finished) return;
+  const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
+  if ((race.currentLap || 0) < (race.teamOrderCooldownLap || 0)) {
+    showToast(`Ordine di scuderia in cooldown fino al giro ${race.teamOrderCooldownLap}.`, 'info');
+    return;
+  }
+  const yieldCar = race.cars.find(c => c.driverId === yieldDriverId);
+  const passCar = race.cars.find(c => c.driverId === passDriverId);
+  if (!yieldCar || !passCar || yieldCar.retired || passCar.retired || yieldCar.inPit || passCar.inPit) {
+    showToast('Ordine non eseguibile mentre una vettura è ai box o ritirata.', 'info');
+    return;
+  }
+  if (yieldCar.distanceLaps <= passCar.distanceLaps) {
+    showToast(`${passCar.code} è già davanti a ${yieldCar.code}.`, 'info');
+    return;
+  }
+
+  const yieldDrv = gameState.drivers.find(d => d.id === yieldDriverId);
+  const passDrv = gameState.drivers.find(d => d.id === passDriverId);
+  const roleBonus = yieldDrv?.role === 'support' ? 0.24 : (yieldDrv?.role === 'lead' ? -0.22 : 0.0);
+  const traitBonus = yieldDrv?.trait === 'team_player' ? 0.22 : (yieldDrv?.trait === 'hothead' ? -0.28 : (yieldDrv?.trait === 'attacker' ? -0.10 : 0.0));
+  const moodBonus = (((yieldDrv?.mood ?? 65) - 55) / 100) * 0.20;
+  const rivalryPenalty = (getRivalryValue(yieldDriverId, passDriverId) / 100) * 0.22;
+  const acceptProb = Math.max(0.18, Math.min(0.95, 0.72 + roleBonus + traitBonus + moodBonus - rivalryPenalty));
+
+  race.teamOrderCooldownLap = (race.currentLap || 0) + 3;
+
+  if (Math.random() < acceptProb) {
+    const prevLeadDist = yieldCar.distanceLaps;
+    const prevLeadTime = yieldCar.totalTime;
+    yieldCar.distanceLaps = Math.max(0, prevLeadDist - 0.0045);
+    passCar.distanceLaps = prevLeadDist + 0.0035;
+    passCar.totalTime = prevLeadTime;
+    yieldCar.totalTime = prevLeadTime + 0.45;
+
+    const active = race.cars.filter(c => !c.retired).sort((a, b) => b.distanceLaps - a.distanceLaps);
+    const leader = active[0];
+    active.forEach((c, idx) => {
+      c.pos = idx + 1;
+      if (idx === 0 || !leader) c.gapToLeader = 0;
+      else c.gapToLeader = Number((Math.max(0, leader.distanceLaps - c.distanceLaps) * (leader.currentLapDuration || track.baseLap)).toFixed(2));
+    });
+
+    if (yieldDrv?.role !== 'support' && yieldDrv?.trait !== 'team_player') {
+      adjustDriverMood(yieldDriverId, -2, `Ha ceduto la posizione a ${passCar.code} su ordine del muretto`);
+    }
+    bumpRivalry(yieldDriverId, passDriverId, 4, `Scambio posizioni al GP ${track.name}`);
+    race.events.unshift(`📻 ORDINE SCUDERIA: ${yieldCar.code} esegue l'ordine e lascia passare ${passCar.code}!`);
+    showToast(`${yieldCar.code} lascia passare ${passCar.code}!`, 'success');
+  } else {
+    adjustDriverMood(yieldDriverId, -4, `Contrariato dall'ordine di scuderia pro-${passCar.code}`);
+    bumpRivalry(yieldDriverId, passDriverId, 10, `${yieldCar.code} rifiuta l'ordine di scuderia per ${passCar.code}`);
+    race.events.unshift(`🔥 RADIO ${yieldCar.code}: "Negativo! Sto spingendo anch'io, non cedo la posizione a ${passCar.code}!"`);
+    showToast(`${yieldCar.code} ha rifiutato l'ordine di scuderia!`, 'danger');
+  }
+
+  saveGame();
+  renderApp();
 }
 
 function tickLiveRace(dtSec) {
@@ -1566,18 +1759,41 @@ function tickLiveRace(dtSec) {
         });
         car.stintStartLap = car.lap || 1;
         car.inPit = false;
+        car.wasPitLap = true;
         car.tyre = car.nextPitCompound || 'H';
         car.tyreWear = 0;
         car.warnedWearCritical = false;
         car.pitStops += 1;
         car.nextPitCompound = null;
+        const stopSec = Number(car.pendingPitStopSec || 2.6);
+        const stopOutcome = car.pendingPitOutcome || 'normal';
+        car.lastPitStopSec = stopSec;
+        car.lastPitOutcome = stopOutcome;
+        car.pendingPitStopSec = null;
+        car.pendingPitOutcome = null;
+        if (!race.fastestPitStop || stopSec < race.fastestPitStop.stopSec) {
+          race.fastestPitStop = {
+            driverId: car.driverId,
+            code: car.code,
+            name: car.name,
+            teamName: car.teamName,
+            teamColor: car.teamColor,
+            stopSec
+          };
+        }
         if (car.isUser && !race.isSprint && race.userPitCompounds) {
           if (car.pitStops === 1 && car.plannedStops >= 2) {
             race.userPitCompounds[car.driverId] = car.pit2Tyre || 'M';
           }
         }
         car.currentLapDuration = computeDynamicLapDuration(car, track, race);
-        race.events.unshift(`🔧 BOX ${car.code}: sosta completata, riparte su ${car.tyre}!`);
+        if (stopOutcome === 'fast') {
+          race.events.unshift(`⚡ PIT LAMPO ${car.code}: sosta da ${stopSec.toFixed(2)}s, riparte su ${car.tyre}!`);
+        } else if (stopOutcome === 'error') {
+          race.events.unshift(`⚠️ PROBLEMA BOX ${car.code}: pistola inceppata (${stopSec.toFixed(2)}s), riparte su ${car.tyre}!`);
+        } else {
+          race.events.unshift(`🔧 BOX ${car.code}: sosta in ${stopSec.toFixed(2)}s, riparte su ${car.tyre}!`);
+        }
       }
       return;
     }
@@ -1602,8 +1818,26 @@ function tickLiveRace(dtSec) {
     if (completedLapNow > car.lap) {
       car.lap = completedLapNow;
       car.lastLapSec = lapDur;
-      if (car.lap >= 1 && car.lastLapSec < car.bestLapSec) {
+      const isCleanFlyingLap = car.lap >= 2 && !car.wasPitLap && !race.safetyCar && !race.vsc;
+      car.wasPitLap = false;
+
+      if (car.lap >= 2 && isCleanFlyingLap && car.lastLapSec < car.bestLapSec) {
         car.bestLapSec = car.lastLapSec;
+      }
+      if (isCleanFlyingLap && (!race.fastestLap || car.lastLapSec < race.fastestLap.lapSec)) {
+        const hadPrior = !!race.fastestLap;
+        const diffPrev = hadPrior ? (race.fastestLap.lapSec - car.lastLapSec) : 0;
+        race.fastestLap = {
+          driverId: car.driverId,
+          code: car.code,
+          name: car.name,
+          teamColor: car.teamColor,
+          lapSec: car.lastLapSec,
+          lap: car.lap
+        };
+        if (!hadPrior || diffPrev >= 0.08 || car.isUser) {
+          race.events.unshift(`🟣 GIRO VELOCE ${car.code}: ${formatLapTime(car.lastLapSec)} (G${car.lap})!`);
+        }
       }
 
       if (!race.isSprint && car.isUser && !car.warnedCompoundRule && car.lap >= Math.max(1, totalLaps - 10)) {
@@ -1615,33 +1849,50 @@ function tickLiveRace(dtSec) {
       }
 
       const tm = getTeam(car.teamId);
+      const carNum = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(car.driverId) : 1;
+      const carSpecs = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(car.teamId, carNum) : tm;
       const wearState = typeof getDriverCarWearState === 'function' ? getDriverCarWearState(car.driverId) : { maxWear: 0 };
       const wearDnfBonus = wearState.maxWear > 70 ? ((wearState.maxWear - 70) / 30) * 0.0085 : 0;
-      const relRisk = Math.max(0.0008, (100 - (tm?.rel || 82)) * 0.00048) + wearDnfBonus;
+      const relRisk = Math.max(0.0008, (100 - (carSpecs?.rel || tm?.rel || 82)) * 0.00048) + wearDnfBonus;
       if (car.lap > 2 && Math.random() < relRisk) {
         car.retired = true;
         const causeLabel = wearState.maxWear > 70 ? ' (guasto PU/Cambio usurato)' : '';
         race.events.unshift(`💥 Giro ${car.lap}: RITIRO per ${car.name} (${tm.short})${causeLabel}!`);
-        const scProb = race.isSprint ? 0.30 : 0.42;
-        if (!race.safetyCar && Math.random() < scProb && car.lap < totalLaps - 3) {
-          race.safetyCar = true;
-          race.scLapsLeft = race.isSprint ? 2 : 3;
-          race.events.unshift(`🟡 SAFETY CAR in pista al giro ${car.lap}!`);
+        const neutralProb = race.isSprint ? 0.34 : 0.46;
+        if (!race.safetyCar && !race.vsc && car.lap < totalLaps - 3) {
+          const neutralRoll = Math.random();
+          if (neutralRoll < neutralProb * 0.46) {
+            race.safetyCar = true;
+            race.scLapsLeft = race.isSprint ? 2 : 3;
+            race.events.unshift(`🟡 SAFETY CAR in pista al giro ${car.lap}!`);
+          } else if (neutralRoll < neutralProb) {
+            race.vsc = true;
+            race.vscLapsLeft = race.isSprint ? 1 : 2;
+            race.events.unshift(`🟡 VIRTUAL SAFETY CAR (VSC) al giro ${car.lap}: passo controllato e pit più rapidi!`);
+          }
         }
         return;
       }
 
       let shouldPit = false;
       let targetCompound = race.isSprint ? 'S' : 'H';
+      const wetness = Number(race.trackWetness ?? (race.isWet ? 45 : 0));
+      const rainInt = Number(race.rainIntensity ?? (race.isWet ? 1 : 0));
 
       if (car.forcePitCompound) {
         shouldPit = true;
         targetCompound = car.forcePitCompound;
         car.forcePitCompound = null;
-      } else if (!car.isUser && race.isWet && comp.wet === 0 && car.lap >= 2 && car.lap < totalLaps - 2) {
+      } else if (!car.isUser && comp.wet === 0 && (wetness >= 24 || (rainInt === 2 && wetness >= 16)) && car.lap >= 2 && car.lap < totalLaps - 2) {
         shouldPit = true;
-        targetCompound = race.weatherPlan?.heavy ? 'W' : 'I';
-      } else if (!car.isUser && !race.isWet && comp.wet > 0 && car.lap >= 3 && car.lap < totalLaps - 2) {
+        targetCompound = (wetness >= 60 || rainInt === 2) ? 'W' : 'I';
+      } else if (!car.isUser && comp.wet === 1 && rainInt === 2 && wetness >= 68 && car.lap < totalLaps - 3) {
+        shouldPit = true;
+        targetCompound = 'W';
+      } else if (!car.isUser && comp.wet === 2 && rainInt <= 1 && wetness <= 50 && wetness >= 20 && car.lap < totalLaps - 3) {
+        shouldPit = true;
+        targetCompound = 'I';
+      } else if (!car.isUser && comp.wet > 0 && rainInt === 0 && wetness <= 18 && car.lap >= 3 && car.lap < totalLaps - 2) {
         shouldPit = true;
         targetCompound = totalLaps - car.lap <= 16 ? 'S' : 'M';
       } else if (!race.isSprint && car.lap < totalLaps - 2) {
@@ -1655,8 +1906,38 @@ function tickLiveRace(dtSec) {
       }
 
       if (shouldPit) {
+        const crew = tm?.pitCrew || { skill: 80, consistency: 80, fatigue: 15 };
+        const transitBase = race.vsc ? 10.0 : (race.safetyCar ? 11.0 : 18.8);
+        const meanStop = typeof getEstimatedPitStopSeconds === 'function' ? getEstimatedPitStopSeconds(crew) : 2.7;
+        const errProb = typeof getPitCrewErrorProb === 'function' ? getPitCrewErrorProb(crew) : 0.05;
+        const fatPenalty = Math.max(0, (crew.fatigue ?? 15) - 50) * 0.004;
+        const fastProb = Math.max(0.06, Math.min(0.32, 0.10 + ((crew.skill ?? 80) - 75) * 0.01 - fatPenalty));
+        const roll = Math.random();
+        let stationarySec = meanStop;
+        let outcome = 'normal';
+        if (roll < errProb) {
+          outcome = 'error';
+          stationarySec = Number((meanStop + 2.2 + Math.random() * 2.8).toFixed(2));
+          if (tm?.pitCrew) tm.pitCrew.errorCount = (tm.pitCrew.errorCount || 0) + 1;
+        } else if (roll < errProb + fastProb) {
+          outcome = 'fast';
+          stationarySec = Number(Math.max(1.85, meanStop - 0.32 - Math.random() * 0.25).toFixed(2));
+        } else {
+          stationarySec = Number(Math.max(2.05, meanStop + (Math.random() * 0.56 - 0.28)).toFixed(2));
+        }
+        if (tm?.pitCrew) {
+          tm.pitCrew.lastStopSec = stationarySec;
+          if (!tm.pitCrew.bestStopSec || stationarySec < tm.pitCrew.bestStopSec) {
+            tm.pitCrew.bestStopSec = stationarySec;
+          }
+        }
+        const totalPitDur = Number((transitBase + stationarySec).toFixed(2));
         car.inPit = true;
-        car.pitTimer = 21.5;
+        car.wasPitLap = true;
+        car.pitTimer = totalPitDur;
+        car.pitDurationBase = totalPitDur;
+        car.pendingPitStopSec = stationarySec;
+        car.pendingPitOutcome = outcome;
         car.nextPitCompound = targetCompound;
       } else {
         car.currentLapDuration = computeDynamicLapDuration(car, track, race);
@@ -1677,23 +1958,72 @@ function tickLiveRace(dtSec) {
         race.safetyCar = false;
         race.events.unshift(`🟢 Safety Car rientra ai box al giro ${race.currentLap}: si riparte!`);
       }
+    } else if (race.vsc) {
+      race.vscLapsLeft -= 1;
+      if (race.vscLapsLeft <= 0) {
+        race.vsc = false;
+        race.events.unshift(`🟢 VSC terminata al giro ${race.currentLap}: bandiera verde!`);
+      }
+    } else if (!race.isSprint && race.currentLap > 4 && race.currentLap < totalLaps - 4 && Math.random() < 0.012) {
+      race.vsc = true;
+      race.vscLapsLeft = 1;
+      race.events.unshift(`🟡 VIRTUAL SAFETY CAR (detriti in pista) al giro ${race.currentLap}!`);
     }
 
     const wp = race.weatherPlan;
+    const prevWet = !!race.isWet;
+    const prevRain = race.rainIntensity ?? 0;
+
     if (wp) {
-      if (!race.isWet && wp.type === 'rain_coming' && race.currentLap >= wp.changeLap && race.currentLap < wp.endLap) {
-        race.isWet = true;
-        race.weather = wp.heavy ? 'Pioggia Forte' : 'Pioggia';
-        race.events.unshift(`🌧️ Giro ${race.currentLap}: ${wp.heavy ? 'acquazzone intenso' : 'inizia a piovere'}! Finestra box per ${wp.heavy ? 'Full Wet (W)' : 'Intermedie (I)'}!`);
-      } else if (race.isWet && race.currentLap >= wp.endLap) {
-        race.isWet = false;
-        race.weather = 'Asciutto';
-        race.events.unshift(`☀️ Giro ${race.currentLap}: la pioggia cessa e si forma la traiettoria asciutta!`);
+      if (wp.type === 'rain_coming' && race.currentLap >= wp.changeLap && race.currentLap < wp.endLap) {
+        race.rainIntensity = wp.heavy ? 2 : 1;
+        if (prevRain === 0) {
+          race.events.unshift(`🌧️ Giro ${race.currentLap}: ${wp.heavy ? 'acquazzone intenso' : 'inizia a piovere'}! L'asfalto si sta bagnando...`);
+        }
+      } else if ((wp.type === 'rain_coming' || wp.type === 'rain_clearing') && race.currentLap >= wp.endLap) {
+        race.rainIntensity = 0;
+        if (prevRain > 0) {
+          race.events.unshift(`🌤️ Giro ${race.currentLap}: smette di piovere! La pista inizierà ad asciugarsi.`);
+        }
+      } else if (wp.type === 'steady_wet') {
+        race.rainIntensity = wp.heavy ? 2 : 1;
+      } else {
+        race.rainIntensity = 0;
       }
-    } else if (!race.isWet && Math.random() < track.rainChance * (race.isSprint ? 0.025 : 0.035) && race.currentLap > 3 && race.currentLap < totalLaps - 2) {
-      race.isWet = true;
-      race.weather = 'Pioggia';
-      race.events.unshift(`🌧️ Giro ${race.currentLap}: inizia a piovere sul tracciato!`);
+    }
+
+    // Evoluzione progressiva trackWetness (0–100%) e trackGrip (0–100%)
+    const curRain = race.rainIntensity ?? 0;
+    let curWetness = Number(race.trackWetness ?? (race.isWet ? 45 : 0));
+    if (curRain === 2) {
+      curWetness = Math.min(100, Number((curWetness + 11.0).toFixed(1)));
+    } else if (curRain === 1) {
+      curWetness = Math.min(64, Number((curWetness + 6.5).toFixed(1)));
+    } else {
+      curWetness = Math.max(0, Number((curWetness - 5.5).toFixed(1)));
+    }
+    race.trackWetness = curWetness;
+    race.isWet = curWetness >= 20;
+
+    if (!prevWet && race.isWet) {
+      race.events.unshift(`💧 Giro ${race.currentLap}: pista al ${Math.round(curWetness)}% di acqua — finestra ideale per ${curWetness >= 60 ? 'Full Wet (W)' : 'Intermedie (I)'}!`);
+    } else if (prevWet && !race.isWet) {
+      race.events.unshift(`☀️ Giro ${race.currentLap}: traiettoria asciutta (${Math.round(curWetness)}% acqua) — ora convengono le Slick!`);
+    }
+
+    if (curRain === 2) race.weather = 'Pioggia Forte';
+    else if (curRain === 1) race.weather = 'Pioggia';
+    else if (curWetness >= 20) race.weather = 'In Asciugatura';
+    else if (curWetness >= 8) race.weather = 'Umido';
+    else race.weather = 'Asciutto';
+
+    const curGrip = Number(race.trackGrip ?? (race.isWet ? 50 : 78));
+    if (curWetness < 14 && curRain === 0) {
+      race.trackGrip = Math.min(100, Number((curGrip + (race.isSprint ? 1.0 : 0.72)).toFixed(1)));
+    } else {
+      const targetWetGrip = Math.max(38, 72 - curWetness * 0.34);
+      const step = targetWetGrip < curGrip ? Math.max(-4.0, targetWetGrip - curGrip) : Math.min(2.0, targetWetGrip - curGrip);
+      race.trackGrip = Math.max(36, Math.min(100, Number((curGrip + step).toFixed(1))));
     }
   }
 
@@ -1761,6 +2091,53 @@ function applyWeekendComponentWear(race) {
   });
 }
 
+function buildPostRaceHighlights(race, classification, track) {
+  const validRows = (classification || []).filter(r => typeof r.pos === 'number');
+  const podium = validRows.slice(0, 3).map(r => ({
+    pos: r.pos,
+    driverId: r.driverId,
+    name: r.name,
+    code: r.code,
+    teamName: r.teamName,
+    teamColor: r.teamColor,
+    isUser: r.isUser,
+    gridPos: r.gridPos || r.pos,
+    delta: (r.gridPos || r.pos) - r.pos
+  }));
+
+  const userRows = (classification || []).filter(r => r.isUser).map(r => ({
+    pos: r.pos,
+    driverId: r.driverId,
+    name: r.name,
+    code: r.code,
+    gridPos: r.gridPos || (typeof r.pos === 'number' ? r.pos : 22),
+    delta: typeof r.pos === 'number' ? ((r.gridPos || r.pos) - r.pos) : null,
+    pts: r.pts || 0,
+    stints: r.stints || []
+  }));
+
+  const bestGain = validRows
+    .map(r => ({ ...r, delta: (r.gridPos || r.pos) - r.pos }))
+    .sort((a, b) => b.delta - a.delta)[0] || null;
+
+  const interestingEvents = (race.events || [])
+    .filter(ev => !ev.startsWith('⏱️'))
+    .slice(0, 5);
+
+  return {
+    trackName: track?.name || '',
+    trackFlag: track?.flag || '🏁',
+    isSprint: !!race?.isSprint,
+    totalLaps: race?.totalLaps || track?.laps || 0,
+    podium,
+    userRows,
+    bestGain: bestGain && bestGain.delta > 0 ? bestGain : null,
+    fastestLap: race?.fastestLap || null,
+    fastestPitStop: race?.fastestPitStop || null,
+    keyMoments: interestingEvents
+  };
+}
+
 function finalizeSprintRaceResults() {
   const w = gameState.weekend;
   const race = w.sprintRace;
@@ -1806,6 +2183,7 @@ function finalizeSprintRaceResults() {
 
     return {
       pos,
+      gridPos: c.gridPos || (idx + 1),
       driverId: c.driverId,
       name: c.name,
       code: c.code,
@@ -1824,7 +2202,13 @@ function finalizeSprintRaceResults() {
   if (sprintIncome > 0) {
     userTeam.budget = Number((userTeam.budget + sprintIncome).toFixed(1));
   }
-  w.sprintResults = { classification, sprintIncome, trackName: track.name };
+  gameState.teams.forEach(t => {
+    if (t.pitCrew) {
+      t.pitCrew.fatigue = Math.min(100, (t.pitCrew.fatigue ?? 10) + 5);
+    }
+  });
+  const highlights = buildPostRaceHighlights(race, classification, track);
+  w.sprintResults = { classification, sprintIncome, trackName: track.name, fastestLap: race.fastestLap || null, fastestPitStop: race.fastestPitStop || null, highlights };
   w.phase = 'sprint_summary';
   pushMediaQuote('Stampa Sprint', `Sprint ${track.name}: vince ${classification[0]?.name || ''}!`);
   showToast(`⚡ Sprint completata!${sprintIncome > 0 ? ` Bonus +€${sprintIncome.toFixed(1)}M` : ''}`, 'success');
@@ -1912,6 +2296,7 @@ function finalizeRaceResults() {
 
     return {
       pos,
+      gridPos: c.gridPos || (idx + 1),
       dsqReason: c.dsqCompoundRule ? '1 mescola dry (Regola FIA)' : null,
       driverId: c.driverId,
       name: c.name,
@@ -1929,16 +2314,29 @@ function finalizeRaceResults() {
   });
 
   userTeam.budget = Number((userTeam.budget + gpIncome).toFixed(1));
+  gameState.teams.forEach(t => {
+    if (t.pitCrew) {
+      const teamStops = race.cars.filter(c => c.teamId === t.id).reduce((s, c) => s + (c.pitStops || 0), 0);
+      t.pitCrew.fatigue = Math.min(100, (t.pitCrew.fatigue ?? 10) + 9 + Math.min(10, teamStops * 2));
+    }
+  });
+  const flRow = race.fastestLap ? classification.find(r => r.driverId === race.fastestLap.driverId && r.pos !== 'SQ') : null;
+  if (flRow) {
+    const flDrv = gameState.drivers.find(d => d.id === flRow.driverId);
+    if (flDrv) flDrv.fastestLaps = (flDrv.fastestLaps || 0) + 1;
+  }
   gameState.completedRounds = gameState.completedRounds || [];
   gameState.completedRounds.push({
     season: gameState.season,
     round: gameState.round,
     gpName: track.name,
     winner: classification[0]?.name || '',
+    fastestLapDriver: race.fastestLap?.name || '',
     gpIncome
   });
 
-  w.results = { classification, gpIncome, trackName: track.name };
+  const highlights = buildPostRaceHighlights(race, classification, track);
+  w.results = { classification, gpIncome, trackName: track.name, fastestLap: race.fastestLap || null, fastestPitStop: race.fastestPitStop || null, highlights };
   w.phase = 'summary';
   generatePostSessionPress('race', { classification });
   showToast(`Bandiera a scacchi! Incasso GP: +€${gpIncome.toFixed(1)}M`, 'success');
@@ -1948,7 +2346,6 @@ function finalizeRaceResults() {
 
 function continueAfterRaceSummary() {
   const { sun } = getRoundWeekendDates(gameState.round, gameState.season);
-  // Dopo la gara della domenica si passa al lunedì successivo
   gameState.currentDate = addDaysToIsoDate(sun, 1);
   gameState.isRaceWeekendActive = false;
 
@@ -1958,11 +2355,15 @@ function continueAfterRaceSummary() {
     generatePaddockPressForRound(gameState.round);
     gameState.activeTab = 'hub';
     showToast(`📅 ${formatCareerDateIT(gameState.currentDate)} — Verso il GP ${gameState.round}: ${CALENDAR_2026[gameState.round - 1].name}!`, 'info');
+    saveGame();
+    renderApp();
+  } else if (typeof openOffSeasonMarketWindow === 'function') {
+    openOffSeasonMarketWindow();
   } else {
     applyEndOfSeasonPrizesAndReset();
+    saveGame();
+    renderApp();
   }
-  saveGame();
-  renderApp();
 }
 
 function applyEndOfSeasonPrizesAndReset() {
@@ -2133,9 +2534,14 @@ function updateLiveSessionDomOnly() {
     updateTrackDotsDomOnly(track, ordered.filter(c => !c.retired).map(c => ({
       code: c.code,
       inPit: c.inPit,
-      pitProgress: c.inPit ? Math.max(0, Math.min(1, 1 - (c.pitTimer / 21.5))) : 0,
+      pitProgress: c.inPit ? Math.max(0, Math.min(1, 1 - (c.pitTimer / (c.pitDurationBase || 21.5)))) : 0,
       trackProgress: c.distanceLaps
     })));
+
+    const gripEl = document.getElementById('race-grip-val');
+    if (gripEl) gripEl.textContent = `${Math.round(race.trackGrip ?? 80)}%`;
+    const wetEl = document.getElementById('race-wetness-val');
+    if (wetEl) wetEl.textContent = `${Math.round(race.trackWetness ?? 0)}%`;
 
     race.cars.forEach(c => {
       const gapEl = document.getElementById(`live-gap-${c.driverId}`);
@@ -2191,7 +2597,9 @@ function getRaceSnapshotSignature(race) {
       return `${c.driverId}:${c.inPit ? 1 : 0}:${c.retired ? 1 : 0}:${c.tyre}:${c.pitStops}:${wearTier}`;
     })
     .join('|');
-  return `${race.currentLap}|${race.finished}|${race.safetyCar}|${race.isWet}|${race.events.length}|${order}`;
+  const wetBucket = Math.round((race.trackWetness || 0) / 5);
+  const gripBucket = Math.round((race.trackGrip || 80) / 5);
+  return `${race.currentLap}|${race.finished}|${race.safetyCar}|${race.vsc}|${race.rainIntensity}|${wetBucket}|${gripBucket}|${race.isWet}|${race.fastestLap?.driverId || ''}|${race.events.length}|${order}`;
 }
 
 function startSessionAnimationLoop() {

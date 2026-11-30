@@ -96,8 +96,9 @@ function renderTeamSelectScreen() {
 
 function renderTopHeader() {
   const team = getUserTeam();
-  const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[23];
-  const dayTag = getWeekendDayBadge(gameState.weekend);
+  const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[CALENDAR_2026.length - 1];
+  const isOffSeason = !!gameState.offSeasonMarket?.active;
+  const dayTag = isOffSeason ? 'MERCATO INVERNALE' : getWeekendDayBadge(gameState.weekend);
   const remCap = getRemainingBudgetCap();
   const capLimit = getBudgetCapLimit();
   const dateStr = formatCareerDateIT(gameState.currentDate || '2026-02-23');
@@ -106,8 +107,8 @@ function renderTopHeader() {
       <div class="flex items-center gap-2 min-w-0">
         <span class="w-2.5 h-6 rounded-full shrink-0" style="background:${team.color}"></span>
         <div class="min-w-0">
-          <div class="text-xs font-extrabold text-white leading-tight truncate">${team.name} <span class="text-[10px] text-amber-300 font-bold ml-1">· ${dayTag}</span></div>
-          <div class="text-[10px] text-slate-400 font-mono-num truncate">${dateStr} · GP${gameState.round}/24 ${track.flag}</div>
+          <div class="text-xs font-extrabold text-white leading-tight truncate">${team.name} <span class="text-[10px] ${isOffSeason ? 'text-sky-300' : 'text-amber-300'} font-bold ml-1">· ${dayTag}</span></div>
+          <div class="text-[10px] text-slate-400 font-mono-num truncate">${dateStr} · ${isOffSeason ? `Fine Stagione ${gameState.season}` : `GP${gameState.round}/${CALENDAR_2026.length} ${track.flag}`}</div>
         </div>
       </div>
       <div class="flex items-center gap-2 shrink-0">
@@ -154,13 +155,13 @@ function renderCalendarView() {
     <div class="p-4 space-y-3 pb-6">
       <div class="bg-f1card border border-f1border rounded-2xl p-4">
         <span class="text-[10px] font-bold uppercase tracking-wider text-f1red">Stagione ${gameState.season} (Ciclo fino al ${gameState.maxSeasons})</span>
-        <h2 class="text-lg font-extrabold text-white mt-0.5">Calendario Annuale · 24 GP</h2>
-        <p class="text-xs text-slate-400 mt-1">Sprint: Ven FP1 + Qualifica Sprint; Sab Gara Sprint + Qualifiche GP; Dom Strategia + GP.</p>
+        <h2 class="text-lg font-extrabold text-white mt-0.5">Calendario Ufficiale · ${CALENDAR_2026.length} GP</h2>
+        <p class="text-xs text-slate-400 mt-1">Sprint: Ven FP1 + Qualifica Sprint; Sab Gara Sprint + Qualifiche GP. Baku e Las Vegas corrono il Sabato (Gio-Sab).</p>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
         ${CALENDAR_2026.map(tr => {
-          const isCurrent = tr.round === gameState.round;
-          const isDone = doneList.some(x => x.round === tr.round && x.season === gameState.season) || tr.round < gameState.round;
+          const isCurrent = !gameState.offSeasonMarket?.active && tr.round === gameState.round;
+          const isDone = doneList.some(x => x.round === tr.round && x.season === gameState.season) || (!gameState.offSeasonMarket?.active && tr.round < gameState.round) || !!gameState.offSeasonMarket?.active;
           const statusText = isCurrent ? 'IN CORSO' : (isDone ? 'DISPUTATO' : 'IN PROGRAMMA');
           const statusColor = isCurrent ? 'text-f1red' : (isDone ? 'text-emerald-400' : 'text-slate-400');
           return `
@@ -177,6 +178,7 @@ function renderCalendarView() {
                 <div class="flex flex-col items-end gap-0.5 shrink-0">
                   <span class="text-[9px] font-extrabold ${statusColor}">${statusText}</span>
                   ${tr.hasSprint ? '<span class="text-[9px] font-extrabold text-amber-300">⚡ SPRINT</span>' : ''}
+                  ${tr.isSaturdayRace ? '<span class="text-[9px] font-extrabold text-sky-300">🗓️ SABATO</span>' : ''}
                 </div>
               </div>
             </div>
@@ -195,6 +197,9 @@ function renderHubView() {
   const mateRiv = userDrivers.length === 2 ? getRivalryValue(userDrivers[0].id, userDrivers[1].id) : 0;
   const mediaFilter = gameState.hubMediaFilter || 'all';
   const pressure = gameState.paddockPressure ?? 62;
+  const winStatus = typeof getTransferWindowStatus === 'function' ? getTransferWindowStatus() : { open: true, label: 'Mercato Aperto' };
+  const isOffSeason = !!gameState.offSeasonMarket?.active;
+  const wkDates = getRoundWeekendDates(gameState.round, gameState.season);
 
   const filteredMedia = (gameState.mediaFeed || []).filter(m => {
     if (mediaFilter === 'fans') return m.source.includes('Stampa') || m.source === 'Team Principal' || m.source.includes('Sponsor');
@@ -205,50 +210,83 @@ function renderHubView() {
   return `
     <div class="p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start pb-6">
       <div class="lg:col-span-6 space-y-3.5">
-        <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <span class="text-[10px] font-bold uppercase tracking-wider text-f1red">GP ${gameState.round}/24 · ${track.dateLabel} ${track.hasSprint ? '· ⚡ SPRINT' : ''}</span>
-              <h2 class="text-lg font-extrabold text-white">${track.flag} GP ${track.name}</h2>
-              <div class="text-xs text-slate-400">${track.circuit} · ${track.laps} Giri · Pioggia ${Math.round(track.rainChance * 100)}%</div>
+        ${isOffSeason ? `
+          <div class="bg-f1card border border-sky-500/50 rounded-2xl p-4 space-y-3 fm-anim-slide-up">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-sky-300">Off-Season · Finestra Trasferimenti</span>
+                <h2 class="text-lg font-extrabold text-white">❄️ Mercato Invernale ${gameState.season} → ${gameState.season + 1}</h2>
+                <div class="text-xs text-slate-300 mt-0.5">${winStatus.detail}</div>
+              </div>
+              <div class="text-right font-mono-num bg-f1bg px-3 py-2 rounded-xl border border-f1border shrink-0">
+                <div class="text-[10px] text-slate-400">Giorni rimasti</div>
+                <div class="text-base font-black text-sky-300">${winStatus.daysLeft} gg</div>
+              </div>
             </div>
-            <div class="text-right font-mono-num text-[11px] bg-f1bg px-2.5 py-1.5 rounded-xl border border-f1border">
-              <div class="text-slate-400">Pressione <strong class="${pressure >= 75 ? 'text-red-400' : 'text-amber-300'}">${pressure}%</strong></div>
-              <div class="text-slate-400">Degrado <strong class="text-amber-300">${track.tyreDeg}/3</strong></div>
+
+            <div class="flex items-center justify-between text-xs bg-f1bg px-3 py-2 rounded-xl border border-f1border">
+              <span class="text-slate-400">Data attuale:</span>
+              <span class="font-mono-num font-extrabold text-white">${formatCareerDateIT(gameState.currentDate || '2026-12-07')}</span>
             </div>
-          </div>
 
-          <div class="flex items-center justify-between text-[11px] font-mono-num bg-f1bg p-2.5 rounded-xl border border-f1border/70">
-            <span class="text-slate-400">Stint Stimati:</span>
-            <span class="text-red-400 font-bold">S: ${stints.S}g</span>
-            <span class="text-amber-300 font-bold">M: ${stints.M}g</span>
-            <span class="text-slate-200 font-bold">H: ${stints.H}g</span>
-          </div>
-
-          <div class="flex items-center justify-between text-xs bg-f1bg px-3 py-2 rounded-xl border border-f1border">
-            <span class="text-slate-400">Data attuale:</span>
-            <span class="font-mono-num font-extrabold text-white">${formatCareerDateIT(gameState.currentDate || '2026-02-23')}</span>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2">
-            <button onclick="advanceSingleDay(false)" class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-f1border font-extrabold text-xs text-white">
-              ⏭ Avanza Giorno
-            </button>
-            <button onclick="advanceToNextWeekend()" class="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 font-extrabold text-xs text-white">
-              🏁 Al Prossimo Weekend
+            <div class="grid grid-cols-2 gap-2">
+              <button onclick="advanceSingleDay(false)" class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-f1border font-extrabold text-xs text-white">
+                ⏭ Avanza Giorno
+              </button>
+              <button onclick="setActiveTab('market')" class="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 font-extrabold text-xs text-white">
+                🤝 Vai al Mercato
+              </button>
+            </div>
+            <button onclick="startNewSeasonAfterOffSeason(false)" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-extrabold text-xs text-white shadow-lg">
+              🚀 Chiudi Mercato & Avvia Stagione ${gameState.season + 1} →
             </button>
           </div>
-
-          ${isCurrentDateInRaceWeekend() ? `
-            <button onclick="setActiveTab('weekend')" class="w-full py-3 rounded-xl bg-f1red hover:bg-red-600 font-extrabold text-sm text-white shadow-lg shadow-f1red/25">
-              ENTRA IN PISTA (${getWeekendDayBadge(gameState.weekend)}) →
-            </button>
-          ` : `
-            <div class="w-full py-2.5 px-3 rounded-xl bg-slate-900/80 border border-f1border text-center text-[11px] font-bold text-slate-400">
-              Prossimo weekend in pista: <span class="text-amber-300 font-mono-num">${formatCareerDateIT(getRoundWeekendDates(gameState.round, gameState.season).fri)}</span>
+        ` : `
+          <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-f1red">GP ${gameState.round}/${CALENDAR_2026.length} · ${track.dateLabel} ${track.hasSprint ? '· ⚡ SPRINT' : ''}${track.isSaturdayRace ? ' · 🗓️ SABATO' : ''}</span>
+                <h2 class="text-lg font-extrabold text-white">${track.flag} GP ${track.name}</h2>
+                <div class="text-xs text-slate-400">${track.circuit} · ${track.laps} Giri · Pioggia ${Math.round(track.rainChance * 100)}%</div>
+              </div>
+              <div class="text-right font-mono-num text-[11px] bg-f1bg px-2.5 py-1.5 rounded-xl border border-f1border shrink-0">
+                <div class="text-slate-400">Pressione <strong class="${pressure >= 75 ? 'text-red-400' : 'text-amber-300'}">${pressure}%</strong></div>
+                <div class="text-slate-400">Degrado <strong class="text-amber-300">${track.tyreDeg}/3</strong></div>
+              </div>
             </div>
-          `}
-        </div>
+
+            <div class="flex items-center justify-between text-[11px] font-mono-num bg-f1bg p-2.5 rounded-xl border border-f1border/70">
+              <span class="text-slate-400">Stint Stimati:</span>
+              <span class="text-red-400 font-bold">S: ${stints.S}g</span>
+              <span class="text-amber-300 font-bold">M: ${stints.M}g</span>
+              <span class="text-slate-200 font-bold">H: ${stints.H}g</span>
+            </div>
+
+            <div class="flex items-center justify-between text-xs bg-f1bg px-3 py-2 rounded-xl border border-f1border">
+              <span class="text-slate-400">Data · Mercato:</span>
+              <span class="font-mono-num font-extrabold text-white">${formatCareerDateIT(gameState.currentDate || '2026-02-23')} · <span class="${winStatus.open ? 'text-emerald-400' : 'text-amber-300'}">${winStatus.open ? 'Finestra Aperta' : 'Solo Pre-Accordi'}</span></span>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+              <button onclick="advanceSingleDay(false)" class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-f1border font-extrabold text-xs text-white">
+                ⏭ Avanza Giorno
+              </button>
+              <button onclick="advanceToNextWeekend()" class="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 font-extrabold text-xs text-white">
+                🏁 Al Prossimo Weekend
+              </button>
+            </div>
+
+            ${isCurrentDateInRaceWeekend() ? `
+              <button onclick="setActiveTab('weekend')" class="w-full py-3 rounded-xl bg-f1red hover:bg-red-600 font-extrabold text-sm text-white shadow-lg shadow-f1red/25">
+                ENTRA IN PISTA (${getWeekendDayBadge(gameState.weekend)}) →
+              </button>
+            ` : `
+              <div class="w-full py-2.5 px-3 rounded-xl bg-slate-900/80 border border-f1border text-center text-[11px] font-bold text-slate-400">
+                Prossimo weekend in pista: <span class="text-amber-300 font-mono-num">${formatCareerDateIT(wkDates.fri)}</span>${wkDates.isSaturdayRace ? ' <span class="text-sky-300">(Gara di Sabato)</span>' : ''}
+              </div>
+            `}
+          </div>
+        `}
 
         ${(() => {
           const activityDoneToday = typeof hasUsedDailyActivity === 'function' && hasUsedDailyActivity();
@@ -280,11 +318,11 @@ function renderHubView() {
 
               ${selectedDrv ? `
                 <div class="grid grid-cols-2 gap-1.5 bg-f1bg p-1 rounded-xl border border-f1border">
-                  ${userDrivers.map(ud => {
+                  ${userDrivers.map((ud, uIdx) => {
                     const isSel = ud.id === selectedDrv.id;
                     return `
                       <button type="button" onclick="setTrainingTargetDriver('${ud.id}')" class="py-1.5 px-2 rounded-lg text-[11px] font-extrabold transition truncate ${isSel ? 'bg-f1red text-white' : 'text-slate-400 hover:text-white'}">
-                        #${ud.number} ${ud.code} · Fat. ${ud.fatigue ?? 15}%
+                        Auto #${uIdx + 1} · ${ud.code} · Fat. ${ud.fatigue ?? 15}%
                       </button>
                     `;
                   }).join('')}
@@ -360,9 +398,13 @@ function renderHubView() {
                   <div class="text-xs font-extrabold text-white">🏎️ Test / Filming</div>
                   <div class="text-[10px] font-mono-num ${filmingUsed >= 3 ? 'text-red-400' : 'text-sky-300'}">${filmingUsed}/3 Stag. · -€3.0M · ++XP</div>
                 </button>
-                <button ${btnDisabled} onclick="runExtraActivity('team_building')" class="col-span-2 ${btnCls}">
-                  <div class="text-xs font-extrabold text-white">🤝 Team Building Scuderia</div>
-                  <div class="text-[10px] text-sky-300 font-mono-num">-€2.0M (Fuori Cap) · +7 Morale · -8% Fatica · -10 Rivalita</div>
+                <button ${btnDisabled} onclick="runExtraActivity('team_building')" class="${btnCls}">
+                  <div class="text-xs font-extrabold text-white">🤝 Team Building</div>
+                  <div class="text-[10px] text-sky-300 font-mono-num">-€2.0M · +7 Morale · -10 Riv.</div>
+                </button>
+                <button ${btnDisabled} onclick="runPitCrewTraining('drill')" class="${btnCls}">
+                  <div class="text-xs font-extrabold text-white">🔧 Allena Pit Crew</div>
+                  <div class="text-[10px] text-amber-300 font-mono-num">-€0.8M · Stima ${typeof getEstimatedPitStopSeconds === 'function' ? getEstimatedPitStopSeconds(team.pitCrew).toFixed(2) : '2.70'}s</div>
                 </button>
               </div>
             </div>
@@ -394,14 +436,16 @@ function renderHubView() {
           ` : ''}
 
           <div class="space-y-2.5">
-            ${userDrivers.map(d => {
+            ${userDrivers.map((d, dIdx) => {
               const mood = getMoodMeta(d.mood);
               const trait = DRIVER_TRAITS[d.trait] || DRIVER_TRAITS.tactician;
               const fat = d.fatigue ?? 15;
+              const carNum = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(d.id) : (dIdx + 1);
               return `
                 <button type="button" onclick="openDriverModal('${d.id}')" class="w-full text-left bg-f1bg hover:bg-slate-800/80 p-3 rounded-xl border border-f1border/70 space-y-1.5 transition">
                   <div class="flex items-center justify-between">
                     <div>
+                      <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-f1border text-[9px] font-mono-num font-black text-sky-300 mr-1.5">AUTO #${carNum}</span>
                       <span class="font-mono-num font-extrabold text-xs mr-1" style="color:${team.color}">#${d.number}</span>
                       <span class="text-sm font-extrabold text-white">${d.name}</span>
                       <span class="text-[10px] text-slate-400 ml-1">(${d.age}a · Contr. ${d.contract}a)</span>
@@ -456,6 +500,17 @@ function renderRndView() {
   const parts = (gameState.garageParts?.[team.id] || []).filter(p => p.assignedCar === carTab);
   const pendingList = gameState.pendingUpgrades || [];
   const confirmBox = gameState.pendingUpgradeConfirm;
+  const carDriversMap = typeof getTeamCarDriversMap === 'function' ? getTeamCarDriversMap(team.id) : { 1: null, 2: null };
+  const d1 = carDriversMap[1];
+  const d2 = carDriversMap[2];
+  const assignedDrv = carDriversMap[carTab] || null;
+  const carSpecs1 = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(team.id, 1) : team;
+  const carSpecs2 = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(team.id, 2) : team;
+  const activeCarSpecs = carTab === 1 ? carSpecs1 : carSpecs2;
+  const crew = team.pitCrew || { skill: 80, consistency: 80, fatigue: 10, trainingXp: 0, bestStopSec: null, errorCount: 0 };
+  const estStopSec = typeof getEstimatedPitStopSeconds === 'function' ? getEstimatedPitStopSeconds(crew).toFixed(2) : '2.70';
+  const errPct = typeof getPitCrewErrorProb === 'function' ? (getPitCrewErrorProb(crew) * 100).toFixed(1) : '5.0';
+  const activityDoneToday = typeof hasUsedDailyActivity === 'function' && hasUsedDailyActivity();
 
   const capLimit = getBudgetCapLimit();
   const capSpent = getCapSpent();
@@ -468,37 +523,81 @@ function renderRndView() {
 
   return `
     <div class="p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start pb-6">
-      <div class="lg:col-span-5 bg-f1card border border-f1border rounded-2xl p-4 space-y-2.5">
-        <div class="flex items-center justify-between">
-          <div class="text-xs font-extrabold uppercase tracking-wider text-amber-300">Finanze Scuderia & Budget Cap FIA</div>
-          <span class="text-[10px] font-mono-num text-slate-400">${sponsor.name}</span>
+      <div class="lg:col-span-5 space-y-3.5">
+        <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <div class="text-xs font-extrabold uppercase tracking-wider text-amber-300">Finanze Scuderia & Budget Cap FIA</div>
+            <span class="text-[10px] font-mono-num text-slate-400">${sponsor.name}</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2 font-mono-num">
+            <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+              <div class="text-[9px] text-slate-400 uppercase">Cassa Liquida</div>
+              <div class="text-xs font-extrabold text-emerald-400">€${team.budget.toFixed(1)}M</div>
+            </div>
+            <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+              <div class="text-[9px] text-slate-400 uppercase">Speso Cap</div>
+              <div class="text-xs font-extrabold text-white">€${capSpent.toFixed(1)}M</div>
+            </div>
+            <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+              <div class="text-[9px] text-slate-400 uppercase">Margine Cap</div>
+              <div class="text-xs font-extrabold ${remCap < 15 ? 'text-amber-300' : 'text-sky-300'}">€${remCap.toFixed(1)}M</div>
+            </div>
+          </div>
+          <div class="space-y-1">
+            <div class="flex justify-between text-[10px] font-mono-num text-slate-400">
+              <span>Utilizzo Budget Cap FIA (€${capLimit.toFixed(0)}M)</span>
+              <span>${capPct.toFixed(1)}%</span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div class="h-full transition-all ${capPct >= 90 ? 'bg-red-500' : (capPct >= 75 ? 'bg-amber-400' : 'bg-sky-400')}" style="width:${capPct}%"></div>
+            </div>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 font-mono-num pt-0.5">
+            <span>Ingaggi: €${driverWages.toFixed(1)}M (fuori Cap)</span>
+            <span>FOM fine anno: per pos. Costruttori</span>
+          </div>
         </div>
-        <div class="grid grid-cols-3 gap-2 font-mono-num">
-          <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
-            <div class="text-[9px] text-slate-400 uppercase">Cassa Liquida</div>
-            <div class="text-xs font-extrabold text-emerald-400">€${team.budget.toFixed(1)}M</div>
+
+        <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Squadra Pit Crew & Box</div>
+            <span class="text-[10px] font-mono-num font-bold ${activityDoneToday ? 'text-slate-400' : 'text-emerald-400'}">
+              ${activityDoneToday ? 'Slot oggi usato' : 'Slot oggi (1/1)'}
+            </span>
           </div>
-          <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
-            <div class="text-[9px] text-slate-400 uppercase">Speso Cap</div>
-            <div class="text-xs font-extrabold text-white">€${capSpent.toFixed(1)}M</div>
+          <div class="grid grid-cols-3 gap-2 font-mono-num text-center">
+            <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+              <div class="text-[9px] text-slate-400 uppercase">Stima Pit</div>
+              <div class="text-xs font-black text-emerald-400">${estStopSec}s</div>
+            </div>
+            <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+              <div class="text-[9px] text-slate-400 uppercase">Record Stag.</div>
+              <div class="text-xs font-black text-purple-300">${crew.bestStopSec ? `${crew.bestStopSec.toFixed(2)}s` : '--'}</div>
+            </div>
+            <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+              <div class="text-[9px] text-slate-400 uppercase">Rischio Errore</div>
+              <div class="text-xs font-black ${Number(errPct) >= 7 ? 'text-red-400' : 'text-amber-300'}">${errPct}%</div>
+            </div>
           </div>
-          <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
-            <div class="text-[9px] text-slate-400 uppercase">Margine Cap</div>
-            <div class="text-xs font-extrabold ${remCap < 15 ? 'text-amber-300' : 'text-sky-300'}">€${remCap.toFixed(1)}M</div>
+          <div class="space-y-1 text-[10px] font-mono-num">
+            <div class="flex justify-between text-slate-300">
+              <span>Vel. ${crew.skill}/99 · Prec. ${crew.consistency}/99</span>
+              <span class="${(crew.fatigue ?? 10) >= 60 ? 'text-red-400 font-bold' : 'text-sky-300'}">Fatica ${crew.fatigue ?? 10}% · XP ${crew.trainingXp || 0}%</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+              <div class="h-full bg-sky-400 transition-all" style="width:${crew.trainingXp || 0}%"></div>
+            </div>
           </div>
-        </div>
-        <div class="space-y-1">
-          <div class="flex justify-between text-[10px] font-mono-num text-slate-400">
-            <span>Utilizzo Budget Cap FIA (€${capLimit.toFixed(0)}M)</span>
-            <span>${capPct.toFixed(1)}%</span>
+          <div class="grid grid-cols-2 gap-2">
+            <button ${activityDoneToday ? 'disabled' : ''} onclick="runPitCrewTraining('drill')" class="p-2 rounded-xl bg-f1bg border border-f1border text-left transition ${activityDoneToday ? 'opacity-45 cursor-not-allowed' : 'hover:bg-slate-800'}">
+              <div class="text-[11px] font-extrabold text-white">🏋️ Allena Pit Crew</div>
+              <div class="text-[10px] font-mono-num text-amber-300">-€0.8M · +XP · +8% Fat.</div>
+            </button>
+            <button ${activityDoneToday || (crew.fatigue ?? 10) <= 0 ? 'disabled' : ''} onclick="runPitCrewTraining('rest')" class="p-2 rounded-xl bg-f1bg border border-f1border text-left transition ${activityDoneToday || (crew.fatigue ?? 10) <= 0 ? 'opacity-45 cursor-not-allowed' : 'hover:bg-slate-800'}">
+              <div class="text-[11px] font-extrabold text-white">🧊 Recupero Crew</div>
+              <div class="text-[10px] font-mono-num text-emerald-400">-€0.3M · -28% Fatica</div>
+            </button>
           </div>
-          <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
-            <div class="h-full transition-all ${capPct >= 90 ? 'bg-red-500' : (capPct >= 75 ? 'bg-amber-400' : 'bg-sky-400')}" style="width:${capPct}%"></div>
-          </div>
-        </div>
-        <div class="flex items-center justify-between text-[10px] text-slate-400 font-mono-num pt-0.5">
-          <span>Ingaggi: €${driverWages.toFixed(1)}M (fuori Cap)</span>
-          <span>FOM fine anno: per pos. Costruttori</span>
         </div>
       </div>
 
@@ -513,14 +612,18 @@ function renderRndView() {
           const compConfirm = gameState.pendingComponentConfirm;
           return `
           <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div class="text-xs font-extrabold uppercase tracking-wider text-slate-300">Componenti Auto (${team.short})</div>
-                <div class="text-[11px] font-mono-num text-slate-400">Aero ${team.aero.toFixed(1)} · PU ${team.pu.toFixed(1)} · Telaio ${team.chassis.toFixed(1)} · Affid. ${team.rel.toFixed(1)}%</div>
+                <div class="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                  Auto #${carTab} (${team.short})${assignedDrv ? ` · #${assignedDrv.number} ${assignedDrv.name}` : ''}
+                </div>
+                <div class="text-[11px] font-mono-num text-sky-300 font-bold">
+                  Spec Auto #${carTab}: Aero ${activeCarSpecs.aero.toFixed(1)} · PU ${activeCarSpecs.pu.toFixed(1)} · Telaio ${activeCarSpecs.chassis.toFixed(1)} · Affid. ${activeCarSpecs.rel.toFixed(1)}%
+                </div>
               </div>
               <div class="flex gap-1 bg-f1bg p-1 rounded-xl border border-f1border">
-                <button onclick="setGarageCarTab(1)" class="px-2.5 py-1 rounded-lg text-xs font-extrabold ${carTab === 1 ? 'bg-f1red text-white' : 'text-slate-400'}">Auto #1</button>
-                <button onclick="setGarageCarTab(2)" class="px-2.5 py-1 rounded-lg text-xs font-extrabold ${carTab === 2 ? 'bg-f1red text-white' : 'text-slate-400'}">Auto #2</button>
+                <button onclick="setGarageCarTab(1)" class="px-2.5 py-1 rounded-lg text-xs font-extrabold ${carTab === 1 ? 'bg-f1red text-white' : 'text-slate-400'}">Auto #1${d1 ? ` · ${d1.code}` : ''}</button>
+                <button onclick="setGarageCarTab(2)" class="px-2.5 py-1 rounded-lg text-xs font-extrabold ${carTab === 2 ? 'bg-f1red text-white' : 'text-slate-400'}">Auto #2${d2 ? ` · ${d2.code}` : ''}</button>
               </div>
             </div>
 
@@ -586,7 +689,7 @@ function renderRndView() {
             </div>
 
             <div class="pt-1 border-t border-f1border/60 space-y-1.5">
-              <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Aggiorna Specifica per Auto #${carTab} (€6.5M · nel Cap)</div>
+              <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Aggiorna Specifica per Auto #${carTab}${assignedDrv ? ` (${assignedDrv.code})` : ''} · €6.5M (nel Cap)</div>
               <div class="grid grid-cols-3 gap-1.5">
                 <button onclick="buildNewGaragePart('pu')" class="py-2 px-2 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-[10px] font-extrabold text-white">+ Power Unit</button>
                 <button onclick="buildNewGaragePart('chassis')" class="py-2 px-2 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-[10px] font-extrabold text-white">+ Cambio/Telaio</button>
@@ -596,49 +699,74 @@ function renderRndView() {
           </div>
           `;
         })() : `
-          ${confirmBox ? `
-            <div class="bg-amber-950/50 border-2 border-amber-400 rounded-2xl p-4 space-y-3">
-              <div class="text-xs font-black uppercase tracking-wider text-amber-300">Conferma Avvio Sviluppo</div>
-              <div class="text-sm font-extrabold text-white">${confirmBox.areaLabel} — Pacchetto ${confirmBox.tierLabel} (+${confirmBox.gain})</div>
-              <div class="text-xs text-slate-200 font-mono-num">Costo: €${confirmBox.cost.toFixed(1)}M (nel Budget Cap) · Tempo: ${confirmBox.days} giorni</div>
-              <div class="grid grid-cols-2 gap-2">
-                <button onclick="cancelUpgradeConfirm()" class="py-2 rounded-xl bg-slate-800 text-xs font-extrabold text-slate-200">Annulla</button>
-                <button onclick="confirmAndBuyUpgrade()" class="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white">Conferma e Paga</button>
+          ${confirmBox ? (() => {
+            const curTarget = confirmBox.targetCar || 'both';
+            return `
+              <div class="bg-amber-950/50 border-2 border-amber-400 rounded-2xl p-4 space-y-3">
+                <div class="text-xs font-black uppercase tracking-wider text-amber-300">Conferma Avvio Sviluppo</div>
+                <div class="text-sm font-extrabold text-white">${confirmBox.areaLabel} — Pacchetto ${confirmBox.tierLabel} (+${confirmBox.gain})</div>
+                <div class="space-y-1">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-300">Vettura destinataria aggiornamento:</div>
+                  <div class="grid grid-cols-3 gap-1.5">
+                    <button type="button" onclick="setPendingUpgradeTargetCar(1)" class="py-1.5 px-2 rounded-lg text-[11px] font-extrabold border transition ${curTarget === 1 ? 'bg-f1red border-red-300 text-white' : 'bg-f1bg border-f1border text-slate-300'}">
+                      Auto #1${d1 ? ` (${d1.code})` : ''}
+                    </button>
+                    <button type="button" onclick="setPendingUpgradeTargetCar(2)" class="py-1.5 px-2 rounded-lg text-[11px] font-extrabold border transition ${curTarget === 2 ? 'bg-f1red border-red-300 text-white' : 'bg-f1bg border-f1border text-slate-300'}">
+                      Auto #2${d2 ? ` (${d2.code})` : ''}
+                    </button>
+                    <button type="button" onclick="setPendingUpgradeTargetCar('both')" class="py-1.5 px-2 rounded-lg text-[11px] font-extrabold border transition ${curTarget === 'both' ? 'bg-sky-600 border-sky-300 text-white' : 'bg-f1bg border-f1border text-slate-300'}">
+                      Entrambe
+                    </button>
+                  </div>
+                </div>
+                <div class="text-xs text-slate-200 font-mono-num">Costo: €${confirmBox.cost.toFixed(1)}M (nel Budget Cap) · Tempo: ${confirmBox.days} giorni</div>
+                <div class="grid grid-cols-2 gap-2">
+                  <button onclick="cancelUpgradeConfirm()" class="py-2 rounded-xl bg-slate-800 text-xs font-extrabold text-slate-200">Annulla</button>
+                  <button onclick="confirmAndBuyUpgrade()" class="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white">Conferma e Paga</button>
+                </div>
               </div>
-            </div>
-          ` : ''}
+            `;
+          })() : ''}
 
           ${pendingList.length > 0 ? `
             <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2">
               <div class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Lavori in Corso in Fabbrica</div>
-              ${pendingList.map(u => `
-                <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/70 flex items-center justify-between gap-2">
-                  <div>
-                    <div class="text-xs font-extrabold text-white uppercase">${u.area} (+${u.gain})</div>
-                    <div class="text-[10px] text-slate-400 font-mono-num">Completamento tra ${u.daysLeft} gg · Costo €${Number(u.cost || 4.5).toFixed(1)}M</div>
+              ${pendingList.map(u => {
+                const tCar = u.targetCar || 'both';
+                const targetTag = tCar === 1
+                  ? `AUTO #1${d1 ? ` · ${d1.code}` : ''}`
+                  : (tCar === 2 ? `AUTO #2${d2 ? ` · ${d2.code}` : ''}` : 'ENTRAMBE LE AUTO');
+                return `
+                  <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/70 flex items-center justify-between gap-2">
+                    <div>
+                      <div class="text-xs font-extrabold text-white uppercase">${u.area} (+${u.gain}) · <span class="text-amber-300">${targetTag}</span></div>
+                      <div class="text-[10px] text-slate-400 font-mono-num">Completamento tra ${u.daysLeft} gg · Costo €${Number(u.cost || 4.5).toFixed(1)}M</div>
+                    </div>
+                    <button onclick="cancelPendingUpgradeWithRefund('${u.id}')" class="px-2.5 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-[10px] font-extrabold text-red-200">
+                      Annulla (-20%)
+                    </button>
                   </div>
-                  <button onclick="cancelPendingUpgradeWithRefund('${u.id}')" class="px-2.5 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-[10px] font-extrabold text-red-200">
-                    Annulla (-20%)
-                  </button>
-                </div>
-              `).join('')}
+                `;
+              }).join('')}
             </div>
           ` : ''}
 
           <div class="space-y-2.5">
             ${[
-              { key: 'aero', title: 'Aerodinamica', val: team.aero },
-              { key: 'pu', title: 'Power Unit', val: team.pu },
-              { key: 'chassis', title: 'Telaio', val: team.chassis }
+              { key: 'aero', title: 'Aerodinamica', val: team.aero, c1: carSpecs1.aero, c2: carSpecs2.aero },
+              { key: 'pu', title: 'Power Unit', val: team.pu, c1: carSpecs1.pu, c2: carSpecs2.pu },
+              { key: 'chassis', title: 'Telaio', val: team.chassis, c1: carSpecs1.chassis, c2: carSpecs2.chassis }
             ].map(areaObj => `
               <div class="bg-f1card border border-f1border rounded-2xl p-3.5 space-y-2">
-                <div class="flex items-center justify-between">
+                <div class="flex flex-wrap items-center justify-between gap-1">
                   <span class="text-sm font-extrabold text-white">${areaObj.title}</span>
-                  <span class="text-xs font-mono-num font-black text-sky-300">Attuale: ${Number(areaObj.val).toFixed(1)}</span>
+                  <span class="text-[11px] font-mono-num font-bold text-slate-300">
+                    #1: <strong class="text-sky-300">${areaObj.c1.toFixed(1)}</strong> · #2: <strong class="text-sky-300">${areaObj.c2.toFixed(1)}</strong> <span class="text-slate-500">(Media ${Number(areaObj.val).toFixed(1)})</span>
+                  </span>
                 </div>
                 <div class="grid grid-cols-3 gap-1.5">
                   ${Object.values(RND_TIERS).map(t => `
-                    <button onclick="requestUpgradeConfirm('${areaObj.key}', '${t.id}')" class="p-2 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-left">
+                    <button onclick="requestUpgradeConfirm('${areaObj.key}', '${t.id}', 'both')" class="p-2 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-left">
                       <div class="text-[11px] font-extrabold text-white">${t.label} (+${t.gain})</div>
                       <div class="text-[10px] font-mono-num text-amber-300">€${t.cost.toFixed(1)}M · ${t.days}gg</div>
                     </button>
@@ -662,6 +790,12 @@ function renderMarketView() {
   const replaceSeat = Math.min(Math.max(0, gameState.marketReplaceSeat ?? 1), Math.max(0, uDrivers.length - 1));
   const activeSec = gameState.marketTabSection || 'grid';
   const marketHistory = gameState.marketHistory || [];
+  const preAgreements = gameState.preAgreements || [];
+  const preIds = new Set(preAgreements.map(p => p.driverId));
+  const winStatus = typeof getTransferWindowStatus === 'function'
+    ? getTransferWindowStatus()
+    : { open: true, kind: 'preseason', label: 'Finestra Aperta', detail: '' };
+  const isOffSeason = !!gameState.offSeasonMarket?.active;
 
   const aiTeams = [...gameState.teams]
     .filter(t => t.id !== gameState.userTeamId)
@@ -670,11 +804,55 @@ function renderMarketView() {
   return `
     <div class="p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start pb-6">
       <div class="lg:col-span-5 space-y-3.5">
-        <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2">
-          <span class="text-[10px] font-bold uppercase tracking-wider text-sky-300">Mercato Piloti F1 & Contratti (Fuori Cap)</span>
-          <h2 class="text-lg font-extrabold text-white">Line-up, Scadenze & Silly Season</h2>
+        <div class="bg-f1card border ${winStatus.open ? 'border-emerald-500/45' : 'border-amber-500/40'} rounded-2xl p-4 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-sky-300">Mercato Piloti F1 & Contratti</span>
+            <span class="px-2 py-0.5 rounded-md text-[10px] font-black ${winStatus.open ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'}">
+              ${winStatus.open ? '🟢 FINESTRA APERTA' : '🔒 FINESTRA CHIUSA'}
+            </span>
+          </div>
+          <h2 class="text-lg font-extrabold text-white">${winStatus.label}</h2>
+          <p class="text-[11px] text-slate-300 leading-snug">${winStatus.detail}</p>
           <div class="text-[11px] font-mono-num text-slate-400">Cassa: €${team.budget.toFixed(1)}M · Monte ingaggi: €${currentWages.toFixed(1)}M/anno</div>
+
+          ${isOffSeason ? `
+            <div class="pt-1 grid grid-cols-2 gap-2">
+              <button onclick="advanceSingleDay(false)" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-f1border text-[11px] font-extrabold text-white">
+                ⏭ Avanza Giorno (${winStatus.daysLeft}gg)
+              </button>
+              <button onclick="startNewSeasonAfterOffSeason(false)" class="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11px] font-extrabold text-white">
+                🚀 Avvia ${gameState.season + 1} →
+              </button>
+            </div>
+          ` : ''}
         </div>
+
+        ${preAgreements.length > 0 ? `
+          <div class="bg-f1card border border-amber-500/40 rounded-2xl p-4 space-y-2 fm-anim-slide-up">
+            <div class="flex items-center justify-between">
+              <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-300">✍️ Pre-Accordi Depositati (${preAgreements.length})</h3>
+              <span class="text-[10px] text-slate-400">Ufficiali in Finestra Invernale</span>
+            </div>
+            ${preAgreements.map(pa => `
+              <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/70 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-extrabold text-white flex items-center gap-1.5 truncate">
+                    <span class="w-2 h-3.5 rounded-full shrink-0" style="background:${pa.toTeamColor || '#f59e0b'}"></span>
+                    <span class="truncate">${pa.driverName} (${pa.driverOvr}) → ${pa.toTeamName}</span>
+                  </div>
+                  <div class="text-[10px] text-slate-400 font-mono-num truncate">
+                    Da ${pa.fromTeamName}${pa.isUser ? ` · Auto #${(pa.targetSeatIdx ?? 1) + 1} · Caparra €${Number(pa.deposit || 0).toFixed(1)}M` : ' · Silly Season IA'}
+                  </div>
+                </div>
+                ${pa.isUser ? `
+                  <button onclick="cancelPreAgreement('${pa.id}')" class="px-2 py-1 rounded-lg bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-[10px] font-bold text-red-200 shrink-0">
+                    Annulla
+                  </button>
+                ` : '<span class="text-[9px] font-bold text-amber-300 shrink-0">IA</span>'}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
 
         <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
@@ -690,7 +868,7 @@ function renderMarketView() {
                 <div class="flex items-center justify-between gap-2">
                   <button type="button" onclick="openDriverModal('${d.id}')" class="text-left min-w-0">
                     <div class="text-xs font-extrabold text-white hover:text-sky-300 transition">
-                      ${d.name} <span class="text-sky-300 font-mono-num">OVR ${d.ovr}</span>
+                      Auto #${idx + 1} · ${d.name} <span class="text-sky-300 font-mono-num">OVR ${d.ovr}</span>
                       ${isExp ? '<span class="ml-1 text-amber-300 text-[10px] font-extrabold">· IN SCADENZA</span>' : ''}
                     </div>
                     <div class="text-[10px] text-slate-400 font-mono-num">${d.age}a · Scadenza: ${d.contract}a · €${d.salary.toFixed(1)}M/a · Scheda ›</div>
@@ -701,7 +879,7 @@ function renderMarketView() {
                 </div>
                 ${uDrivers.length >= 2 ? `
                   <button onclick="setMarketReplaceSeat(${idx})" class="w-full py-1.5 rounded-lg text-[10px] font-bold border ${isTargetSeat ? 'bg-f1red/20 border-f1red text-red-200' : 'bg-f1card border-f1border text-slate-400'}">
-                    ${isTargetSeat ? '✓ Sedile selezionato per sostituzione' : 'Seleziona sedile per sostituzione'}
+                    ${isTargetSeat ? '✓ Sedile selezionato per sostituzione / pre-accordo' : 'Seleziona sedile per sostituzione / pre-accordo'}
                   </button>
                 ` : ''}
               </div>
@@ -719,7 +897,11 @@ function renderMarketView() {
 
         ${activeSec === 'grid' ? `
           <div class="space-y-2.5">
-            <div class="text-[11px] text-slate-400 px-1">Tocca un pilota per i dettagli. Puoi fare un'offerta ai piloti IA in scadenza (≤1 anno) o scontenti.</div>
+            <div class="text-[11px] text-slate-400 px-1">
+              ${winStatus.open
+                ? 'Finestra aperta: i piloti in scadenza (≤1a) o scontenti possono firmare subito!'
+                : 'Finestra chiusa: puoi firmare Pre-Accordi con piloti in scadenza o scontenti, ufficiali a fine stagione.'}
+            </div>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               ${aiTeams.map(tm => {
                 const tmDrivers = gameState.drivers.filter(d => d.teamId === tm.id).sort((a, b) => b.ovr - a.ovr);
@@ -738,8 +920,10 @@ function renderMarketView() {
                         const isExpiring = (d.contract || 1) <= 1;
                         const isUnhappy = !!d.transferRequest || (d.mood ?? 65) < 48;
                         const canOffer = isExpiring || isUnhappy;
+                        const hasPre = preIds.has(d.id);
                         const buyout = isExpiring ? 0 : Number((d.salary * 0.35).toFixed(1));
                         const totalCost = (d.salary * 0.5 + buyout).toFixed(1);
+                        const preDeposit = Math.max(0.5, d.salary * 0.35 + (isExpiring ? 0 : d.salary * 0.30)).toFixed(1);
                         return `
                           <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/70 flex items-center justify-between gap-2">
                             <button type="button" onclick="openDriverModal('${d.id}')" class="text-left min-w-0 flex-1">
@@ -750,13 +934,19 @@ function renderMarketView() {
                               </div>
                               <div class="text-[10px] text-slate-400 font-mono-num">${d.age}a · Contr. ${d.contract}a · €${d.salary.toFixed(1)}M/a</div>
                             </button>
-                            ${canOffer ? `
+                            ${hasPre ? `
+                              <span class="px-2 py-1 rounded bg-amber-950/60 border border-amber-500/40 text-amber-300 text-[9px] font-black shrink-0">✍️ Pre-Acc.</span>
+                            ` : (canOffer ? (winStatus.open ? `
                               <button onclick="attemptPoachDriver('${d.id}')" class="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-black shrink-0">
                                 Offri (€${totalCost}M)
                               </button>
                             ` : `
+                              <button onclick="signPreAgreement('${d.id}', false)" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-black shrink-0">
+                                Pre-Acc. (€${preDeposit}M)
+                              </button>
+                            `) : `
                               <span class="text-slate-500 text-[10px] font-bold shrink-0">Blindato</span>
-                            `}
+                            `)}
                           </div>
                         `;
                       }).join('')}
@@ -774,15 +964,29 @@ function renderMarketView() {
             ${freeAgents.length === 0 ? '<div class="text-xs text-slate-400">Nessuno svincolato disponibile al momento.</div>' : freeAgents.map(fa => {
               const bonus = (fa.salary * 0.5).toFixed(1);
               const trait = DRIVER_TRAITS[fa.trait] || DRIVER_TRAITS.tactician;
+              const hasPre = preIds.has(fa.id);
               return `
                 <div class="bg-f1bg p-3 rounded-xl border border-f1border/70 flex items-center justify-between gap-2">
                   <button type="button" onclick="openDriverModal('${fa.id}')" class="text-left min-w-0 flex-1">
                     <div class="text-xs font-extrabold text-white hover:text-sky-300">${fa.name} <span class="text-sky-300 font-mono-num">OVR ${fa.ovr}</span> <span class="text-[10px] font-mono-num text-emerald-300">POT ${fa.potential ?? fa.ovr}</span></div>
                     <div class="text-[10px] text-slate-400 font-mono-num">${fa.age}a · ${trait.icon} ${trait.label} · €${fa.salary.toFixed(1)}M/a · Firma €${bonus}M</div>
                   </button>
-                  <button onclick="signFreeAgent('${fa.id}')" class="px-3 py-1.5 rounded-lg bg-f1red hover:bg-red-600 text-[10px] font-extrabold text-white shrink-0">
-                    Ingaggia
-                  </button>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    ${winStatus.open ? `
+                      <button onclick="signFreeAgent('${fa.id}', true)" class="px-3 py-1.5 rounded-lg bg-f1red hover:bg-red-600 text-[10px] font-extrabold text-white">
+                        Ingaggia
+                      </button>
+                    ` : (hasPre ? `
+                      <span class="px-2 py-1 rounded bg-amber-950/60 border border-amber-500/40 text-amber-300 text-[9px] font-black">✍️ Pre-Acc.</span>
+                    ` : `
+                      <button onclick="signPreAgreement('${fa.id}', true)" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-[10px] font-extrabold text-white">
+                        Pre-Accordo
+                      </button>
+                      <button onclick="signFreeAgent('${fa.id}', true)" title="Ingaggio immediato in deroga svincolati" class="px-2.5 py-1.5 rounded-lg bg-f1red hover:bg-red-600 text-[10px] font-extrabold text-white">
+                        Deroga
+                      </button>
+                    `)}
+                  </div>
                 </div>
               `;
             }).join('')}
@@ -793,7 +997,7 @@ function renderMarketView() {
           <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2">
             <h3 class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Movimenti & Rumors Mercato F1</h3>
             ${marketHistory.length === 0 ? `
-              <div class="text-xs text-slate-400">Ancora nessun movimento ufficiale. La Silly Season entra nel vivo dalla seconda metà di stagione e a fine anno!</div>
+              <div class="text-xs text-slate-400">Ancora nessun movimento ufficiale. La Silly Season entra nel vivo dalla seconda metà di stagione e nella Finestra Invernale!</div>
             ` : marketHistory.map(m => `
               <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/60 text-xs text-slate-200 leading-snug">
                 <span class="text-[10px] font-extrabold uppercase text-amber-300 mr-1.5">${m.type} · ${m.season} R${m.round}:</span>
@@ -862,7 +1066,7 @@ function renderStandingsView() {
       <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2.5">
         <h2 class="text-sm font-black uppercase tracking-wider text-emerald-300">Albo d'Oro Carriera (2026–${gameState.maxSeasons})</h2>
         ${hof.length === 0 ? `
-          <div class="text-xs text-slate-400">Nessuna stagione completata finora. I campioni del mondo appariranno qui al termine del 24° GP.</div>
+          <div class="text-xs text-slate-400">Nessuna stagione completata finora. I campioni del mondo appariranno qui al termine del ${CALENDAR_2026.length}° GP.</div>
         ` : `
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             ${hof.map(entry => `
@@ -1297,6 +1501,12 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
 function renderStrategyConfiguratorBlock(track, uDrivers, isLiveOverlay = false) {
   const strat = ensurePreRaceStrategy(track);
   const stintsInfo = getEstimatedStints(track, gameState.rules);
+  const forecastPlan = !isLiveOverlay && typeof ensurePreRaceWeatherPlan === 'function'
+    ? ensurePreRaceWeatherPlan(track, false)
+    : null;
+  const forecast = forecastPlan && typeof getPreRaceWeatherForecastSummary === 'function'
+    ? getPreRaceWeatherForecastSummary(forecastPlan, track.laps, false)
+    : null;
 
   return `
     <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
@@ -1306,6 +1516,21 @@ function renderStrategyConfiguratorBlock(track, uDrivers, isLiveOverlay = false)
         </div>
         <span class="text-[10px] font-mono-num text-slate-400">${track.laps} Giri</span>
       </div>
+
+      ${forecast ? `
+        <div class="p-2.5 rounded-xl border ${forecast.borderTone} space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider ${forecast.tone}">
+            <span>🌦️ Previsione Meteo GP</span>
+            <span class="font-mono-num text-slate-300">Pista ${track.laps} Giri</span>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5 text-[10px] font-bold text-center">
+            <div class="bg-f1bg/80 rounded-lg px-1.5 py-1 border border-f1border/60 text-slate-200 truncate">Via: ${forecast.startLabel}</div>
+            <div class="bg-f1bg/80 rounded-lg px-1.5 py-1 border border-f1border/60 text-slate-200 truncate">Metà: ${forecast.midLabel}</div>
+            <div class="bg-f1bg/80 rounded-lg px-1.5 py-1 border border-f1border/60 text-slate-200 truncate">Fine: ${forecast.endLabel}</div>
+          </div>
+          <div class="text-[11px] text-slate-200 leading-snug">${forecast.headline}</div>
+        </div>
+      ` : ''}
 
       <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/80 space-y-1">
         <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Durata Stimata Mescola su ${track.name} (Degrado ${track.tyreDeg}/3)</div>
@@ -1343,6 +1568,7 @@ function renderStrategyConfiguratorBlock(track, uDrivers, isLiveOverlay = false)
           <div class="bg-f1bg p-3 rounded-xl border ${showDryRuleWarn ? 'border-red-500/70' : 'border-f1border/70'} space-y-2.5">
             <div class="flex justify-between items-center text-xs font-extrabold text-white gap-2">
               <div class="truncate">
+                <span class="text-[10px] font-mono-num text-sky-300 mr-1">#${idx + 1}</span>
                 <span>${ud.name} (${ud.code})</span>
                 ${!isLiveOverlay && gridEntry ? `<span class="ml-1.5 text-[10px] font-mono-num text-amber-300">P${gridEntry.gridPos}${gridEntry.gridPenalty ? ` (+${gridEntry.gridPenalty}P)` : ''}</span>` : ''}
               </div>
@@ -1449,6 +1675,10 @@ function renderPreSprintStrategy(w, track, uDrivers) {
   const stintsInfo = getEstimatedStints(track, gameState.rules);
   const isWet = !!w.sprintQuali?.isWet;
   const grid = w.sprintQuali?.grid || [];
+  const forecastPlan = typeof ensurePreRaceWeatherPlan === 'function' ? ensurePreRaceWeatherPlan(track, true) : null;
+  const forecast = forecastPlan && typeof getPreRaceWeatherForecastSummary === 'function'
+    ? getPreRaceWeatherForecastSummary(forecastPlan, sprintLaps, true)
+    : null;
 
   return `
     <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
@@ -1459,6 +1689,21 @@ function renderPreSprintStrategy(w, track, uDrivers) {
         </div>
         <span class="text-[10px] font-mono-num text-emerald-300 font-bold">0 Pit Obbligatori</span>
       </div>
+
+      ${forecast ? `
+        <div class="p-2.5 rounded-xl border ${forecast.borderTone} space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider ${forecast.tone}">
+            <span>🌦️ Previsione Meteo Sprint</span>
+            <span class="font-mono-num text-slate-300">${sprintLaps} Giri</span>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5 text-[10px] font-bold text-center">
+            <div class="bg-f1bg/80 rounded-lg px-1.5 py-1 border border-f1border/60 text-slate-200 truncate">${forecast.startLabel}</div>
+            <div class="bg-f1bg/80 rounded-lg px-1.5 py-1 border border-f1border/60 text-slate-200 truncate">${forecast.midLabel}</div>
+            <div class="bg-f1bg/80 rounded-lg px-1.5 py-1 border border-f1border/60 text-slate-200 truncate">${forecast.endLabel}</div>
+          </div>
+          <div class="text-[11px] text-slate-200 leading-snug">${forecast.headline}</div>
+        </div>
+      ` : ''}
 
       <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/80 space-y-1">
         <div class="text-[10px] text-slate-300 leading-snug">
@@ -1551,12 +1796,42 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
     color: c.teamColor,
     isUser: c.isUser,
     inPit: c.inPit,
-    pitProgress: c.inPit ? Math.max(0, Math.min(1, 1 - (c.pitTimer / 21.5))) : 0,
+    pitProgress: c.inPit ? Math.max(0, Math.min(1, 1 - (c.pitTimer / (c.pitDurationBase || 21.5)))) : 0,
     trackProgress: c.distanceLaps
   }));
 
   const mobileTab = w.liveMobileTab === 'timing' ? 'timing' : 'pitwall';
   const raceLeader = ordered[0];
+  const raceGrip = Math.round(race.trackGrip ?? (race.isWet ? 52 : 80));
+  const raceWetness = Math.round(race.trackWetness ?? (race.isWet ? 45 : 0));
+  const fl = race.fastestLap;
+
+  // Controllo possibilità Ordini di Scuderia live
+  const activeUserCars = userCars.filter(c => !c.retired && !c.inPit).sort((a, b) => b.distanceLaps - a.distanceLaps);
+  let teamOrderHtml = '';
+  if (activeUserCars.length === 2) {
+    const aheadCar = activeUserCars[0];
+    const behindCar = activeUserCars[1];
+    const gapPairSec = Math.max(0, (aheadCar.distanceLaps - behindCar.distanceLaps) * (track.baseLap || 85));
+    const cooldownLeft = Math.max(0, (race.teamOrderCooldownLap || 0) - (race.currentLap || 0));
+    const inRange = gapPairSec <= 3.5;
+    teamOrderHtml = `
+      <div class="bg-f1card border border-f1border rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+        <div class="min-w-0 truncate text-slate-300 font-mono-num">
+          📻 <strong class="text-white">${aheadCar.code}</strong> P${aheadCar.pos} · <strong class="text-white">${behindCar.code}</strong> P${behindCar.pos} <span class="text-slate-400">(+${gapPairSec.toFixed(1)}s)</span>
+        </div>
+        ${cooldownLeft > 0 ? `
+          <span class="px-2.5 py-1 rounded-lg bg-slate-800 border border-f1border text-[10px] font-bold text-slate-400 shrink-0">Radio ${cooldownLeft}g</span>
+        ` : (inRange ? `
+          <button type="button" onclick="issueTeamOrderSwap('${aheadCar.driverId}', '${behindCar.driverId}')" class="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-black shrink-0">
+            Scambia (${aheadCar.code} → ${behindCar.code})
+          </button>
+        ` : `
+          <span class="text-[10px] text-slate-500 font-bold shrink-0">Fuori zona (&le;3.5s)</span>
+        `)}
+      </div>
+    `;
+  }
 
   return `
     <div class="lg:hidden bg-f1card border border-f1border rounded-2xl p-2 space-y-2 mb-3">
@@ -1587,15 +1862,19 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
             <div class="min-w-0">
               <div class="text-xs font-extrabold text-white">
                 ${isSprint ? '<span class="text-amber-300 font-black mr-1">⚡ SPRINT ·</span>' : ''}Giro ${race.currentLap} / ${totalLaps} · ${race.weather}
-                ${race.safetyCar ? '<span class="ml-1.5 text-amber-300 font-black">· SAFETY CAR</span>' : ''}
+                ${race.safetyCar ? '<span class="ml-1.5 text-amber-300 font-black">· SAFETY CAR</span>' : (race.vsc ? '<span class="ml-1.5 text-amber-300 font-black">· VSC</span>' : '')}
               </div>
               <div class="text-[11px] font-bold ${radar.tone} truncate">${radar.detail}</div>
             </div>
-            ${!isSprint ? `
-              <span class="text-[10px] font-mono-num text-slate-400 font-bold shrink-0">${totalLaps} Giri · Regia Box Live</span>
-            ` : `
-              <span class="text-[10px] font-mono-num text-amber-300 font-bold shrink-0">Top 8 Punti</span>
-            `}
+            ${fl ? `
+              <span class="px-2 py-0.5 rounded-lg bg-purple-950/70 border border-purple-500/60 text-[10px] font-mono-num font-black text-purple-200 shrink-0">🟣 ${fl.code} ${formatLapTime(fl.lapSec)}</span>
+            ` : (isSprint ? `<span class="text-[10px] font-mono-num text-amber-300 font-bold shrink-0">Top 8 Punti</span>` : `<span class="text-[10px] font-mono-num text-slate-400 font-bold shrink-0">${totalLaps} Giri</span>`)}
+          </div>
+
+          <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-f1bg border border-f1border/70 text-[10px] font-mono-num">
+            <span class="text-slate-300">🛣️ Grip: <strong id="race-grip-val" class="${raceGrip >= 85 ? 'text-emerald-400' : (raceGrip >= 65 ? 'text-amber-300' : 'text-sky-300')}">${raceGrip}%</strong></span>
+            <span class="text-slate-300">💧 Acqua: <strong id="race-wetness-val" class="${raceWetness >= 60 ? 'text-blue-400' : (raceWetness >= 20 ? 'text-emerald-300' : 'text-slate-200')}">${raceWetness}%</strong></span>
+            <span class="text-slate-400">${raceWetness >= 62 ? 'Opt: W' : (raceWetness >= 20 ? 'Opt: I' : 'Opt: Slick')}</span>
           </div>
 
           ${renderLiveTrackMapSvg(track, dots)}
@@ -1629,6 +1908,8 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
           </button>
         </div>
 
+        ${teamOrderHtml}
+
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-2.5">
           ${userCars.map(uc => {
             const wearPct = Math.round(uc.tyreWear || 0);
@@ -1636,7 +1917,9 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
             const wearBarColor = wearPct >= 75 ? 'bg-red-500' : (wearPct >= 48 ? 'bg-amber-400' : 'bg-emerald-400');
             const wearTextColor = wearPct >= 75 ? 'text-red-400 font-black' : (wearPct >= 48 ? 'text-amber-300' : 'text-emerald-400');
             const compObj = TYRE_COMPOUNDS[uc.tyre] || TYRE_COMPOUNDS.M;
-            const weatherMismatch = (race.isWet && compObj.wet === 0) || (!race.isWet && compObj.wet > 0);
+            const weatherMismatch = (compObj.wet === 0 && raceWetness >= 22)
+              || (compObj.wet === 1 && (raceWetness < 12 || raceWetness >= 68))
+              || (compObj.wet === 2 && raceWetness < 45);
             const nextPit = !isSprint && typeof getCarNextScheduledPit === 'function'
               ? getCarNextScheduledPit(uc, totalLaps)
               : { active: false };
@@ -1650,12 +1933,15 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
               ? checkTwoCompoundRuleCompliance(usedSoFar)
               : { compliant: true };
             const needsSecondCompoundWarn = !isSprint && !uc.retired && !compoundRule.compliant && race.currentLap >= Math.max(1, totalLaps - 14);
-            const carWear = typeof getDriverCarWearState === 'function' ? getDriverCarWearState(uc.driverId) : { maxWear: 0, puWear: 0, chassisWear: 0 };
+            const carWear = typeof getDriverCarWearState === 'function' ? getDriverCarWearState(uc.driverId) : { carNum: 1, maxWear: 0, puWear: 0, chassisWear: 0 };
+            const pitTimeTag = uc.lastPitStopSec
+              ? `<span class="text-[10px] font-mono-num font-bold ${uc.lastPitOutcome === 'fast' ? 'text-purple-300' : (uc.lastPitOutcome === 'error' ? 'text-red-400' : 'text-slate-400')}">· Box ${Number(uc.lastPitStopSec).toFixed(2)}s</span>`
+              : '';
 
             return `
               <div class="bg-f1card border ${weatherMismatch || needsSecondCompoundWarn ? 'border-red-500/80' : 'border-f1border'} rounded-2xl p-3 space-y-2">
                 <div class="flex items-center justify-between text-xs gap-2">
-                  <span class="font-extrabold text-white">P${uc.pos} · ${uc.name}</span>
+                  <span class="font-extrabold text-white truncate">P${uc.pos} · <span class="text-sky-300 font-mono-num">A#${carWear.carNum || 1}</span> · ${uc.name} ${pitTimeTag}</span>
                   <div class="flex items-center gap-1.5 shrink-0">
                     ${getTyreBadgeHtml(uc.tyre, 'sm')}
                     <span id="car-wear-text-${uc.driverId}" class="font-mono-num ${wearTextColor}">Usura ${wearPct}% (Vita ${lifePct}%)${!isSprint ? ` · Pit ${uc.pitStops}/${uc.plannedStops}` : ''}</span>
@@ -1750,16 +2036,18 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
           const gapText = c.retired
             ? 'RIT'
             : (c.inPit ? 'IN PIT' : (c.pos === 1 ? 'LEADER' : `+${Number(c.gapToLeader || 0).toFixed(1)}s`));
+          const isFl = fl && fl.driverId === c.driverId;
           return `
-            <div class="flex items-center justify-between text-xs bg-f1bg px-2.5 py-1.5 rounded-lg ${c.isUser ? 'border border-f1red/70' : ''}">
+            <div class="flex items-center justify-between text-xs bg-f1bg px-2.5 py-1.5 rounded-lg ${c.isUser ? 'border border-f1red/70' : (isFl ? 'border border-purple-500/60' : '')}">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="font-mono-num font-black w-5 text-slate-400">${c.retired ? 'R' : c.pos}</span>
                 <span class="w-2 h-2 rounded-full shrink-0" style="background:${c.teamColor}"></span>
                 <span class="font-bold text-white truncate">${c.name}</span>
+                ${isFl ? '<span class="px-1 py-0.5 rounded bg-purple-600/80 text-[9px] font-black text-white shrink-0">GV</span>' : ''}
               </div>
               <div class="flex items-center gap-2 font-mono-num text-[11px] text-slate-300 shrink-0">
                 ${getTyreBadgeHtml(c.tyre, 'sm')}
-                <span id="live-gap-${c.driverId}" class="text-sky-300 w-14 text-right">${gapText}</span>
+                <span id="live-gap-${c.driverId}" class="${isFl ? 'text-purple-300 font-bold' : 'text-sky-300'} w-14 text-right">${gapText}</span>
               </div>
             </div>
           `;
@@ -1772,25 +2060,110 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
   `;
 }
 
+function openHighlightsModal(kind = 'race') {
+  if (!gameState?.weekend) return;
+  const w = gameState.weekend;
+  const res = kind === 'sprint' ? w.sprintResults : w.results;
+  if (!res) return;
+  if (window.__highlightsAutoTimer) {
+    clearInterval(window.__highlightsAutoTimer);
+    window.__highlightsAutoTimer = null;
+  }
+  openModal('race_highlights', { kind, slide: 0, autoPlay: true });
+  window.__highlightsAutoTimer = setInterval(() => {
+    if (!uiModal || uiModal.type !== 'race_highlights' || !uiModal.autoPlay) {
+      clearInterval(window.__highlightsAutoTimer);
+      window.__highlightsAutoTimer = null;
+      return;
+    }
+    uiModal.slide = ((uiModal.slide || 0) + 1) % 4;
+    renderApp();
+  }, 4200);
+}
+
+function setHighlightsSlide(idx) {
+  if (!uiModal || uiModal.type !== 'race_highlights') return;
+  uiModal.slide = ((idx % 4) + 4) % 4;
+  renderApp();
+}
+
+function toggleHighlightsAutoPlay() {
+  if (!uiModal || uiModal.type !== 'race_highlights') return;
+  uiModal.autoPlay = !uiModal.autoPlay;
+  if (window.__highlightsAutoTimer) {
+    clearInterval(window.__highlightsAutoTimer);
+    window.__highlightsAutoTimer = null;
+  }
+  if (uiModal.autoPlay) {
+    window.__highlightsAutoTimer = setInterval(() => {
+      if (!uiModal || uiModal.type !== 'race_highlights' || !uiModal.autoPlay) {
+        clearInterval(window.__highlightsAutoTimer);
+        window.__highlightsAutoTimer = null;
+        return;
+      }
+      uiModal.slide = ((uiModal.slide || 0) + 1) % 4;
+      renderApp();
+    }, 4200);
+  }
+  renderApp();
+}
+
+function renderPodiumHighlightsStrip(res, kind = 'race') {
+  const top3 = (res?.classification || []).filter(r => typeof r.pos === 'number').slice(0, 3);
+  const medals = ['🥇', '🥈', '🥉'];
+  if (!top3.length) return '';
+  return `
+    <div class="bg-f1bg border border-f1border rounded-xl p-3 space-y-2.5 fm-anim-slide-up">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[10px] font-black uppercase tracking-wider text-amber-300">🏆 Podio & Highlights ${kind === 'sprint' ? 'Sprint' : 'GP'}</span>
+        <button type="button" onclick="openHighlightsModal('${kind}')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-[10px] font-black text-white fm-anim-stamp">
+          🎬 Replay Highlights
+        </button>
+      </div>
+      <div class="grid grid-cols-3 gap-1.5">
+        ${top3.map((r, i) => {
+          const delta = (r.gridPos || r.pos) - r.pos;
+          const deltaBadge = delta > 0 ? `<span class="text-emerald-400">+${delta}</span>` : (delta < 0 ? `<span class="text-red-400">${delta}</span>` : `<span class="text-slate-400">=</span>`);
+          return `
+            <div class="bg-f1card border ${r.isUser ? 'border-f1red' : 'border-f1border'} rounded-xl p-2 text-center space-y-0.5">
+              <div class="text-xs font-black text-white">${medals[i]} P${r.pos}</div>
+              <div class="text-[11px] font-extrabold text-white truncate">${r.code}</div>
+              <div class="h-1 w-full rounded-full" style="background:${r.teamColor || '#e10600'}"></div>
+              <div class="text-[9px] font-mono-num text-slate-400">Griglia P${r.gridPos || r.pos} · ${deltaBadge}</div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderSprintSummaryPhase(w) {
   const res = w.sprintResults;
   if (!res) return '';
+  const fl = res.fastestLap;
+  const fp = res.fastestPitStop;
   return `
     <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <div>
           <div class="text-xs font-extrabold uppercase tracking-wider text-amber-300">⚡ Ordine d'Arrivo Sprint • ${res.trackName}</div>
           <div class="text-xs font-mono-num text-emerald-300">Punti Sprint assegnati (Top 8)${res.sprintIncome > 0 ? ` • Bonus +€${Number(res.sprintIncome).toFixed(1)}M` : ''}</div>
+          ${fl ? `<div class="text-[11px] font-mono-num text-purple-300 font-bold mt-0.5">🟣 Giro Veloce: ${fl.name} (${formatLapTime(fl.lapSec)} · G${fl.lap})</div>` : ''}
+          ${fp ? `<div class="text-[11px] font-mono-num text-sky-300 font-bold mt-0.5">⚡ Pit Stop più veloce: ${fp.code} (${fp.teamName}) · ${fp.stopSec.toFixed(2)}s</div>` : ''}
         </div>
       </div>
+      ${renderPodiumHighlightsStrip(res, 'sprint')}
       <div class="space-y-1.5 max-h-64 overflow-y-auto no-scrollbar">
         ${res.classification.map(r => {
           const stintsList = (r.stints && r.stints.length) ? r.stints : (r.tyre ? [r.tyre] : []);
+          const isFl = fl && fl.driverId === r.driverId;
           return `
-            <div class="flex items-center justify-between text-xs bg-f1bg px-3 py-1.5 rounded-xl border ${r.isUser ? 'border-f1red' : 'border-f1border/50'} gap-2">
+            <div class="flex items-center justify-between text-xs bg-f1bg px-3 py-1.5 rounded-xl border ${r.isUser ? 'border-f1red' : (isFl ? 'border-purple-500/60' : 'border-f1border/50')} gap-2">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="font-mono-num font-black w-6 text-slate-400 shrink-0">${r.pos}</span>
                 <span class="font-extrabold text-white truncate">${r.name}</span>
+                ${isFl ? `<span class="px-1.5 py-0.5 rounded bg-purple-600/80 text-[9px] font-black text-white shrink-0">🟣 GV</span>` : ''}
                 <span class="text-[10px] text-slate-400 truncate hidden sm:inline">${r.teamName}</span>
               </div>
               <div class="flex items-center gap-2 shrink-0">
@@ -1811,23 +2184,30 @@ function renderSprintSummaryPhase(w) {
 function renderRaceSummaryPhase(w) {
   const res = w.results;
   if (!res) return '';
+  const fl = res.fastestLap;
+  const fp = res.fastestPitStop;
   return `
     <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <div>
           <div class="text-xs font-extrabold uppercase tracking-wider text-emerald-400">Ordine d'Arrivo • GP ${res.trackName}</div>
           <div class="text-xs font-mono-num text-amber-300">Incasso netto GP da sponsor/risultati: +€${Number(res.gpIncome || 0).toFixed(1)}M</div>
+          ${fl ? `<div class="text-[11px] font-mono-num text-purple-300 font-bold mt-0.5">🟣 Giro Veloce: ${fl.name} (${formatLapTime(fl.lapSec)} · G${fl.lap})</div>` : ''}
+          ${fp ? `<div class="text-[11px] font-mono-num text-sky-300 font-bold mt-0.5">⚡ Pit Stop più veloce: ${fp.code} (${fp.teamName}) · ${fp.stopSec.toFixed(2)}s</div>` : ''}
         </div>
       </div>
+      ${renderPodiumHighlightsStrip(res, 'race')}
       <div class="space-y-1.5 max-h-64 overflow-y-auto no-scrollbar">
         ${res.classification.map(r => {
           const stintsList = (r.stints && r.stints.length) ? r.stints : (r.tyre ? [r.tyre] : []);
           const isSq = r.pos === 'SQ';
+          const isFl = !isSq && fl && fl.driverId === r.driverId;
           return `
-            <div class="flex items-center justify-between text-xs bg-f1bg px-3 py-1.5 rounded-xl border ${r.isUser ? 'border-f1red' : 'border-f1border/50'} gap-2">
+            <div class="flex items-center justify-between text-xs bg-f1bg px-3 py-1.5 rounded-xl border ${r.isUser ? 'border-f1red' : (isFl ? 'border-purple-500/60' : 'border-f1border/50')} gap-2">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="font-mono-num font-black w-6 shrink-0 ${isSq ? 'text-red-400' : 'text-slate-400'}">${r.pos}</span>
                 <span class="font-extrabold text-white truncate">${r.name}</span>
+                ${isFl ? `<span class="px-1.5 py-0.5 rounded bg-purple-600/80 text-[9px] font-black text-white shrink-0">🟣 GV</span>` : ''}
                 ${isSq ? `<span class="text-[10px] font-bold text-red-400 shrink-0">· Squalifica FIA (1 mescola)</span>` : `<span class="text-[10px] text-slate-400 truncate hidden sm:inline">${r.teamName}</span>`}
               </div>
               <div class="flex items-center gap-2 shrink-0">
@@ -1861,7 +2241,7 @@ function renderWeekendView() {
     <div class="p-4 space-y-3.5 pb-6">
       <div class="bg-f1card border border-f1border rounded-2xl p-3.5 flex items-center justify-between">
         <div>
-          <span class="text-[10px] font-extrabold uppercase tracking-wider text-f1red">${getWeekendDayBadge(w)} • GP ${track.round}/24</span>
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-f1red">${getWeekendDayBadge(w)} • GP ${track.round}/${CALENDAR_2026.length}</span>
           <h2 class="text-base font-extrabold text-white">${track.flag} ${track.name} — ${track.circuit}</h2>
         </div>
         <span class="text-[10px] font-mono-num text-slate-400">${w.phase === 'sprint_race' || w.phase === 'sprint_strategy' ? `${getSprintLaps(track)} Giri (Sprint)` : `${track.laps} Giri`} • Deg ${track.tyreDeg}/3</span>
@@ -1953,13 +2333,14 @@ function renderActiveModal() {
     const mood = getMoodMeta(drv.mood);
     const trait = DRIVER_TRAITS[drv.trait] || DRIVER_TRAITS.tactician;
     const roleLabel = drv.role === 'lead' ? '1a Guida' : (drv.role === 'support' ? '2a Guida' : 'Pari Livello');
+    const carNum = drv.teamId && typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(drv.id) : null;
     return `
       <div class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
         <div class="bg-f1card border border-f1border rounded-2xl p-5 max-w-md w-full space-y-3.5 shadow-2xl" onclick="event.stopPropagation()">
           <div class="flex items-start justify-between gap-2">
             <div>
               <div class="text-[11px] font-bold uppercase tracking-wider" style="color:${tm ? tm.color : '#34d399'}">
-                #${drv.number} · ${tm ? `${tm.name} · ${roleLabel}` : 'Pilota Svincolato'}
+                #${drv.number} · ${tm ? `${tm.name}${carNum ? ` · Auto #${carNum}` : ''} · ${roleLabel}` : 'Pilota Svincolato'}
               </div>
               <h3 class="text-lg font-extrabold text-white">${drv.name} (${drv.code})</h3>
               <div class="text-xs text-slate-400 font-mono-num">${drv.age} anni · Contratto ${drv.contract || 0}a · €${Number(drv.salary || 0).toFixed(1)}M/anno</div>
@@ -2002,7 +2383,7 @@ function renderActiveModal() {
             ${(drv.staminaShield || 0) > 0 ? `<div class="text-[10px] font-bold text-emerald-300">🛡️ Scudo atletico attivo per il prossimo GP</div>` : ''}
           </div>
 
-          <div class="grid grid-cols-4 gap-2 text-center font-mono-num text-xs">
+          <div class="grid grid-cols-5 gap-1.5 text-center font-mono-num text-xs">
             <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
               <div class="text-[9px] text-slate-400">PUNTI</div>
               <div class="font-black text-amber-300">${drv.points || 0}</div>
@@ -2016,9 +2397,185 @@ function renderActiveModal() {
               <div class="font-black text-emerald-400">${drv.podiums || 0}</div>
             </div>
             <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+              <div class="text-[9px] text-slate-400">G. VEL.</div>
+              <div class="font-black text-purple-300">${drv.fastestLaps || 0}</div>
+            </div>
+            <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
               <div class="text-[9px] text-slate-400">FATICA</div>
               <div class="font-black text-sky-300">${drv.fatigue ?? 15}%</div>
             </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (uiModal.type === 'deal_announcement') {
+    const tColor = uiModal.teamColor || '#e10600';
+    const isPre = !!uiModal.isPreAgreement;
+    const terms = uiModal.terms || [];
+    return `
+      <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+        <div class="bg-f1card border border-f1border rounded-2xl max-w-md w-full overflow-hidden shadow-2xl fm-anim-slide-up" onclick="event.stopPropagation()">
+          <div class="relative h-24 px-5 flex items-center justify-between overflow-hidden" style="background: linear-gradient(135deg, ${tColor}dd 0%, #0b0e14 85%);">
+            <div class="fm-anim-sweep absolute inset-0 w-1/2 bg-white/15 pointer-events-none"></div>
+            <div class="relative z-10 min-w-0">
+              <div class="inline-block px-2 py-0.5 rounded bg-black/50 border border-white/25 text-[9px] font-black uppercase tracking-widest text-white mb-1 fm-anim-stamp">
+                ${uiModal.badge || (isPre ? 'PRE-ACCORDO' : 'UFFICIALE')}
+              </div>
+              <div class="text-xs font-bold text-white/90 truncate">${uiModal.teamName || ''}</div>
+            </div>
+            <div class="relative z-10 text-right font-mono-num shrink-0 fm-anim-stamp">
+              <div class="text-2xl font-black text-white leading-none">${uiModal.driverCode || 'F1'}</div>
+              <div class="text-[10px] font-extrabold text-amber-300">OVR ${uiModal.driverOvr || '-'}</div>
+            </div>
+          </div>
+
+          <div class="p-5 space-y-4">
+            <div>
+              <h3 class="text-lg font-extrabold text-white leading-tight">${uiModal.headline || uiModal.driverName || ''}</h3>
+              <p class="text-xs text-slate-300 mt-1">${uiModal.subline || ''}</p>
+            </div>
+
+            ${terms.length > 0 ? `
+              <div class="grid grid-cols-3 gap-2 font-mono-num text-center">
+                ${terms.map(t => `
+                  <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/80">
+                    <div class="text-[9px] text-slate-400 uppercase">${t.label}</div>
+                    <div class="text-xs font-black text-white mt-0.5 truncate">${t.val}</div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            <button type="button" onclick="closeModal()" class="w-full py-3 rounded-xl font-black text-xs text-white" style="background:${tColor};">
+              CONTINUA →
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (uiModal.type === 'race_highlights' && gameState?.weekend) {
+    const w = gameState.weekend;
+    const res = uiModal.kind === 'sprint' ? w.sprintResults : w.results;
+    const hl = res?.highlights || {};
+    const slide = uiModal.slide || 0;
+    const slideTitles = ['🏆 Il Podio', '🏎️ Bilancio Scuderia', '⚡ Premi Telemetria', '🎙️ Momenti Chiave'];
+    const medals = ['🥇', '🥈', '🥉'];
+
+    let slideBody = '';
+    if (slide === 0) {
+      const pod = hl.podium || [];
+      slideBody = `
+        <div class="space-y-2 fm-anim-slide-up">
+          ${pod.map((p, i) => {
+            const dStr = p.delta > 0 ? `+${p.delta} pos` : (p.delta < 0 ? `${p.delta} pos` : 'Pos. confermata');
+            return `
+              <div class="bg-f1bg p-3 rounded-xl border ${p.isUser ? 'border-f1red' : 'border-f1border'} flex items-center justify-between gap-2 fm-anim-stamp">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="text-lg shrink-0">${medals[i] || `P${p.pos}`}</span>
+                  <span class="w-1.5 h-8 rounded-full shrink-0" style="background:${p.teamColor}"></span>
+                  <div class="min-w-0">
+                    <div class="text-sm font-extrabold text-white truncate">${p.name}</div>
+                    <div class="text-[10px] text-slate-400 truncate">${p.teamName}</div>
+                  </div>
+                </div>
+                <div class="text-right font-mono-num shrink-0">
+                  <div class="text-xs font-black text-amber-300">P${p.pos}</div>
+                  <div class="text-[10px] ${p.delta > 0 ? 'text-emerald-400' : (p.delta < 0 ? 'text-red-400' : 'text-slate-400')}">${dStr}</div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    } else if (slide === 1) {
+      const uRows = hl.userRows || [];
+      slideBody = `
+        <div class="space-y-2 fm-anim-slide-up">
+          ${uRows.map(ur => {
+            const deltaText = ur.delta === null ? 'RIT' : (ur.delta > 0 ? `+${ur.delta} dalla griglia` : (ur.delta < 0 ? `${ur.delta} dalla griglia` : 'Pari alla griglia'));
+            return `
+              <div class="bg-f1bg p-3 rounded-xl border border-f1red/50 space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <span class="text-sm font-extrabold text-white">${ur.name} (${ur.code})</span>
+                  <span class="font-mono-num text-sm font-black text-amber-300">${typeof ur.pos === 'number' ? `P${ur.pos}` : ur.pos} · +${ur.pts} pt</span>
+                </div>
+                <div class="flex items-center justify-between text-[11px] font-mono-num">
+                  <span class="text-slate-400">Partenza P${ur.gridPos} · <strong class="${ur.delta > 0 ? 'text-emerald-400' : 'text-slate-300'}">${deltaText}</strong></span>
+                  <div class="flex items-center gap-1">${(ur.stints || []).map(st => getTyreBadgeHtml(st, 'xs')).join('')}</div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    } else if (slide === 2) {
+      const fl = hl.fastestLap;
+      const fp = hl.fastestPitStop;
+      const bg = hl.bestGain;
+      slideBody = `
+        <div class="space-y-2 fm-anim-slide-up">
+          <div class="bg-f1bg p-3 rounded-xl border border-purple-500/40 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-[10px] font-bold uppercase text-purple-300">🟣 Giro Veloce Ufficiale</div>
+              <div class="text-xs font-extrabold text-white mt-0.5">${fl ? `${fl.name} (Giro ${fl.lap})` : 'Non registrato'}</div>
+            </div>
+            <div class="font-mono-num text-sm font-black text-purple-300">${fl ? formatLapTime(fl.lapSec) : '--'}</div>
+          </div>
+          <div class="bg-f1bg p-3 rounded-xl border border-sky-500/40 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-[10px] font-bold uppercase text-sky-300">⚡ Pit Stop più Veloce</div>
+              <div class="text-xs font-extrabold text-white mt-0.5">${fp ? `${fp.code} · ${fp.teamName}` : 'Nessun pit stop'}</div>
+            </div>
+            <div class="font-mono-num text-sm font-black text-sky-300">${fp ? `${fp.stopSec.toFixed(2)}s` : '--'}</div>
+          </div>
+          <div class="bg-f1bg p-3 rounded-xl border border-emerald-500/40 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-[10px] font-bold uppercase text-emerald-300">🚀 Rimonta del Giorno</div>
+              <div class="text-xs font-extrabold text-white mt-0.5">${bg ? `${bg.name} (P${bg.gridPos} → P${bg.pos})` : 'Posizioni stabili in testa'}</div>
+            </div>
+            <div class="font-mono-num text-sm font-black text-emerald-400">${bg ? `+${bg.delta}` : '-'}</div>
+          </div>
+        </div>
+      `;
+    } else {
+      const moments = hl.keyMoments || [];
+      slideBody = `
+        <div class="space-y-1.5 fm-anim-slide-up">
+          ${moments.length === 0 ? '<div class="text-xs text-slate-400">Gara lineare senza grandi imprevisti.</div>' : moments.map(m => `
+            <div class="bg-f1bg px-3 py-2 rounded-xl border border-f1border/70 text-xs text-slate-200 leading-snug">${m}</div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    return `
+      <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+        <div class="bg-f1card border border-f1border rounded-2xl p-5 max-w-md w-full space-y-4 shadow-2xl" onclick="event.stopPropagation()">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-[10px] font-black uppercase tracking-wider text-f1red">${hl.trackFlag || '🏁'} Highlights ${hl.isSprint ? 'Sprint' : 'GP'} · ${hl.trackName || res?.trackName || ''}</div>
+              <h3 class="text-base font-extrabold text-white">${slideTitles[slide]}</h3>
+            </div>
+            <button type="button" onclick="closeModal()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300">Chiudi</button>
+          </div>
+
+          <div class="min-h-[180px]">${slideBody}</div>
+
+          <div class="flex items-center justify-between gap-2 pt-1 border-t border-f1border/60">
+            <button type="button" onclick="setHighlightsSlide(${slide - 1})" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-extrabold text-white">← Prec</button>
+            <div class="flex items-center gap-1.5">
+              ${[0, 1, 2, 3].map(idx => `
+                <button type="button" onclick="setHighlightsSlide(${idx})" class="h-2 rounded-full transition-all ${idx === slide ? 'w-6 bg-f1red' : 'w-2 bg-slate-600'}"></button>
+              `).join('')}
+              <button type="button" onclick="toggleHighlightsAutoPlay()" class="ml-2 px-2 py-1 rounded-lg bg-slate-800 text-[10px] font-bold text-sky-300">
+                ${uiModal.autoPlay ? '⏸ Auto' : '▶ Auto'}
+              </button>
+            </div>
+            <button type="button" onclick="setHighlightsSlide(${slide + 1})" class="px-3 py-2 rounded-xl bg-f1red hover:bg-red-600 text-xs font-extrabold text-white">Succ →</button>
           </div>
         </div>
       </div>
