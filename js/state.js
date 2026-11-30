@@ -130,8 +130,66 @@ function isTransferWindowOpen() {
   return getTransferWindowStatus().open;
 }
 
+function computeTrackBaseLapSec(track) {
+  if (!track) return 85.0;
+  if (!track.lengthKm || !track.downforceReq) return Number(track.baseLap || 85.0);
+  const dfReq = Math.max(1, Math.min(10, Number(track.downforceReq)));
+  const corners = Number(track.corners || 15);
+  const drsZones = Number(track.drsZones || 2);
+  const topSpd = Number(track.topSpeed ?? Math.max(4, 11 - dfReq));
+  const cornerDensity = corners / Math.max(2.5, track.lengthKm);
+  // Velocità media F1 coerente con downforceReq, carico curve e zone DRS
+  const avgSpeedKmh = Math.max(
+    158,
+    Math.min(254, 229.0 - (dfReq - 5.5) * 2.5 - (cornerDensity - 3.0) * 11.8 + (topSpd - 7.0) * 3.2 + (drsZones - 2) * 2.2)
+  );
+  const computed = (track.lengthKm / avgSpeedKmh) * 3600;
+  return Number(Math.max(58.0, computed).toFixed(1));
+}
+
+function computeSectorSplits(lapSec, sectorsPct, carSpecs = null, track = null) {
+  const total = Math.max(50.0, Number(lapSec || 85.0));
+  const pct = Array.isArray(sectorsPct) && sectorsPct.length === 3
+    ? sectorsPct
+    : [0.33, 0.34, 0.33];
+  const pctSum = (pct[0] + pct[1] + pct[2]) || 1.0;
+  let w0 = pct[0] / pctSum;
+  let w1 = pct[1] / pctSum;
+  let w2 = pct[2] / pctSum;
+
+  // Piccola variazione realistica tra rettilinei (PU) e tratti guidati (Aero/Telaio)
+  if (carSpecs && track) {
+    const puBias = ((carSpecs.pu || 82) - (carSpecs.aero || 82)) * 0.00035;
+    w0 = Math.max(0.15, w0 - puBias * 0.6);
+    w1 = Math.max(0.15, w1 + puBias);
+    w2 = Math.max(0.15, w2 - puBias * 0.4);
+  }
+  const j0 = 1 + (Math.random() * 0.008 - 0.004);
+  const j1 = 1 + (Math.random() * 0.008 - 0.004);
+  const j2 = 1 + (Math.random() * 0.008 - 0.004);
+  const raw0 = w0 * j0;
+  const raw1 = w1 * j1;
+  const raw2 = w2 * j2;
+  const norm = raw0 + raw1 + raw2;
+
+  const s1 = Number(((total * raw0) / norm).toFixed(3));
+  const s2 = Number(((total * raw1) / norm).toFixed(3));
+  const s3 = Number(Math.max(5.0, total - s1 - s2).toFixed(3));
+  return [s1, s2, s3];
+}
+
+function getOvertakingDifficultyLabel(val) {
+  const v = Number(val ?? 0.5);
+  if (v >= 0.80) return 'Estrema';
+  if (v >= 0.58) return 'Alta';
+  if (v >= 0.35) return 'Media';
+  return 'Facile';
+}
+
 function getEstimatedStints(track, rules) {
-  const trackDegMult = track.tyreDeg === 3 ? 1.24 : track.tyreDeg === 2 ? 1.0 : 0.84;
+  const trackDegMult = track.tyreWearFactor
+    ? Number(track.tyreWearFactor)
+    : (track.tyreDeg === 3 ? 1.24 : track.tyreDeg === 2 ? 1.0 : 0.84);
   const ruleMult = (rules && rules.extraDegMultiplier) ? rules.extraDegMultiplier : 1.0;
 
   const calcRange = (compoundKey) => {

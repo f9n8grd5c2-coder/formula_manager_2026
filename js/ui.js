@@ -247,11 +247,11 @@ function renderHubView() {
               <div>
                 <span class="text-[10px] font-bold uppercase tracking-wider text-f1red">GP ${gameState.round}/${CALENDAR_2026.length} · ${track.dateLabel} ${track.hasSprint ? '· ⚡ SPRINT' : ''}${track.isSaturdayRace ? ' · 🗓️ SABATO' : ''}</span>
                 <h2 class="text-lg font-extrabold text-white">${track.flag} GP ${track.name}</h2>
-                <div class="text-xs text-slate-400">${track.circuit} · ${track.laps} Giri · Pioggia ${Math.round(track.rainChance * 100)}%</div>
+                <div class="text-xs text-slate-400">${track.circuit} · ${track.lengthKm ? `${track.lengthKm.toFixed(3)} km · ` : ''}${track.laps} Giri · ${track.corners || 15} Curve · Pioggia ${Math.round(track.rainChance * 100)}%</div>
               </div>
               <div class="text-right font-mono-num text-[11px] bg-f1bg px-2.5 py-1.5 rounded-xl border border-f1border shrink-0">
                 <div class="text-slate-400">Pressione <strong class="${pressure >= 75 ? 'text-red-400' : 'text-amber-300'}">${pressure}%</strong></div>
-                <div class="text-slate-400">Degrado <strong class="text-amber-300">${track.tyreDeg}/3</strong></div>
+                <div class="text-slate-400">Usura <strong class="text-amber-300">x${Number(track.tyreWearFactor || 1).toFixed(2)}</strong></div>
               </div>
             </div>
 
@@ -1087,73 +1087,211 @@ function renderStandingsView() {
 }
 
 // =========================================================
-// SVG PISTA CON PUNTINI FLUIDI E CORSIA BOX
+// SVG PISTA REALISTICO 600x400 CON SETTORI S1/S2/S3 E PUNTINI
 // =========================================================
+function sampleSvgPathFallbackPoints(pathD, steps = 360) {
+  const tokens = (pathD || '').match(/[MLCZmlcz]|-?\d*\.?\d+/g) || [];
+  const rawPts = [];
+  let i = 0;
+  let cmd = 'M';
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+
+  while (i < tokens.length) {
+    if (/^[MLCZmlcz]$/.test(tokens[i])) {
+      cmd = tokens[i++];
+      if (cmd === 'Z' || cmd === 'z') {
+        rawPts.push({ x: sx, y: sy });
+        cx = sx;
+        cy = sy;
+      }
+      continue;
+    }
+    if (cmd === 'M') {
+      cx = parseFloat(tokens[i++]);
+      cy = parseFloat(tokens[i++]);
+      sx = cx;
+      sy = cy;
+      rawPts.push({ x: cx, y: cy });
+      cmd = 'L';
+    } else if (cmd === 'L') {
+      cx = parseFloat(tokens[i++]);
+      cy = parseFloat(tokens[i++]);
+      rawPts.push({ x: cx, y: cy });
+    } else if (cmd === 'C') {
+      const x1 = parseFloat(tokens[i++]);
+      const y1 = parseFloat(tokens[i++]);
+      const x2 = parseFloat(tokens[i++]);
+      const y2 = parseFloat(tokens[i++]);
+      const x3 = parseFloat(tokens[i++]);
+      const y3 = parseFloat(tokens[i++]);
+      const sub = 16;
+      for (let s = 1; s <= sub; s++) {
+        const t = s / sub;
+        const mt = 1 - t;
+        const bx = mt * mt * mt * cx + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * x3;
+        const by = mt * mt * mt * cy + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t * y3;
+        rawPts.push({ x: bx, y: by });
+      }
+      cx = x3;
+      cy = y3;
+    } else {
+      i++;
+    }
+  }
+  if (rawPts.length < 2) return [];
+  const cum = [0];
+  for (let k = 1; k < rawPts.length; k++) {
+    const dx = rawPts[k].x - rawPts[k - 1].x;
+    const dy = rawPts[k].y - rawPts[k - 1].y;
+    cum.push(cum[k - 1] + Math.hypot(dx, dy));
+  }
+  const totalLen = cum[cum.length - 1] || 1;
+  const out = [];
+  let ptr = 0;
+  for (let s = 0; s < steps; s++) {
+    const target = (s / steps) * totalLen;
+    while (ptr < cum.length - 2 && cum[ptr + 1] < target) ptr++;
+    const segLen = (cum[ptr + 1] - cum[ptr]) || 1;
+    const frac = Math.max(0, Math.min(1, (target - cum[ptr]) / segLen));
+    out.push({
+      x: rawPts[ptr].x + (rawPts[ptr + 1].x - rawPts[ptr].x) * frac,
+      y: rawPts[ptr].y + (rawPts[ptr + 1].y - rawPts[ptr].y) * frac
+    });
+  }
+  return out;
+}
+
+const __trackSampleCache = {};
+function getCachedTrackPoints(roundKey, pathD) {
+  const cacheKey = `${roundKey}_${(pathD || '').length}`;
+  if (__trackSampleCache[cacheKey]) return __trackSampleCache[cacheKey];
+  let samples = [];
+  if (typeof document !== 'undefined') {
+    try {
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const tempSvg = document.createElementNS(svgNS, 'svg');
+      const tempPath = document.createElementNS(svgNS, 'path');
+      tempPath.setAttribute('d', pathD);
+      tempSvg.appendChild(tempPath);
+      const totalLen = tempPath.getTotalLength();
+      if (totalLen > 10) {
+        const steps = 360;
+        for (let i = 0; i < steps; i++) {
+          const pt = tempPath.getPointAtLength((i / steps) * totalLen);
+          samples.push({ x: pt.x, y: pt.y });
+        }
+      }
+    } catch (e) {
+      samples = [];
+    }
+  }
+  if (!samples.length) {
+    samples = sampleSvgPathFallbackPoints(pathD, 360);
+  }
+  if (samples.length) __trackSampleCache[cacheKey] = samples;
+  return samples;
+}
+
+function getTrackPointAndNormal(samples, frac) {
+  if (!samples || !samples.length) {
+    return { x: 300, y: 310, nx: 0, ny: 1 };
+  }
+  const n = samples.length;
+  const f = ((frac % 1) + 1) % 1;
+  const idx = Math.min(n - 1, Math.floor(f * n));
+  const prev = samples[(idx - 2 + n) % n];
+  const next = samples[(idx + 2) % n];
+  const tx = next.x - prev.x;
+  const ty = next.y - prev.y;
+  const len = Math.hypot(tx, ty) || 1;
+  return {
+    x: samples[idx].x,
+    y: samples[idx].y,
+    nx: -ty / len,
+    ny: tx / len
+  };
+}
+
 function renderLiveTrackMapSvg(track, dots) {
-  const pathPoints = getCachedTrackPoints(track.round, track.path);
-  const pitStartX = 82;
-  const pitEndX = 148;
-  const pitY = 144;
+  const trackPath = track.svgPath || track.path;
+  const startOff = Number(track.startOffset ?? 0);
+  const sectors = Array.isArray(track.sectorsPct) && track.sectorsPct.length === 3
+    ? track.sectorsPct
+    : [0.33, 0.34, 0.33];
+  const pathPoints = getCachedTrackPoints(track.round, trackPath);
+
+  const sfPt = getTrackPointAndNormal(pathPoints, startOff);
+  const s1EndFrac = (startOff + sectors[0]) % 1;
+  const s2EndFrac = (startOff + sectors[0] + sectors[1]) % 1;
+  const s1Bound = getTrackPointAndNormal(pathPoints, s1EndFrac);
+  const s2Bound = getTrackPointAndNormal(pathPoints, s2EndFrac);
+
+  const s1Mid = getTrackPointAndNormal(pathPoints, (startOff + sectors[0] * 0.5) % 1);
+  const s2Mid = getTrackPointAndNormal(pathPoints, (startOff + sectors[0] + sectors[1] * 0.5) % 1);
+  const s3Mid = getTrackPointAndNormal(pathPoints, (startOff + sectors[0] + sectors[1] + sectors[2] * 0.5) % 1);
+
+  const pitStartX = 190;
+  const pitEndX = 410;
+  const pitY = 368;
 
   const renderedDots = dots.map(d => {
-    let cx = 115;
+    let cx = 300;
     let cy = pitY;
     if (d.inPit) {
       const pFrac = Math.max(0, Math.min(1, d.pitProgress ?? 0.5));
       cx = pitStartX + (pitEndX - pitStartX) * pFrac;
       cy = pitY;
     } else if (pathPoints.length > 0) {
-      const prog = ((d.trackProgress % 1) + 1) % 1;
+      const prog = (((d.trackProgress + startOff) % 1) + 1) % 1;
       const idx = Math.min(pathPoints.length - 1, Math.floor(prog * pathPoints.length));
       cx = pathPoints[idx].x;
       cy = pathPoints[idx].y;
     }
-    const r = d.isUser ? 5.2 : 3.6;
+    const r = d.isUser ? 8.2 : 5.4;
     const stroke = d.isUser ? '#ffffff' : '#0b0e14';
-    const sw = d.isUser ? 1.6 : 1.0;
+    const sw = d.isUser ? 2.4 : 1.4;
     return `
       <g>
         <circle id="track-dot-${d.code}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${d.color}" stroke="${stroke}" stroke-width="${sw}" />
-        ${d.isUser ? `<text id="track-label-${d.code}" x="${(cx + 6).toFixed(1)}" y="${(cy + 3).toFixed(1)}" fill="#ffffff" font-size="8" font-weight="800" font-family="JetBrains Mono, monospace">${d.code}</text>` : ''}
+        ${d.isUser ? `<text id="track-label-${d.code}" x="${(cx + 11).toFixed(1)}" y="${(cy + 4).toFixed(1)}" fill="#ffffff" font-size="13" font-weight="800" font-family="JetBrains Mono, monospace">${d.code}</text>` : ''}
       </g>
     `;
   }).join('');
 
   return `
-    <svg viewBox="0 0 300 162" class="w-full h-28 sm:h-36 lg:h-48 bg-f1bg rounded-xl border border-f1border/70 p-1">
-      <path d="${track.path}" fill="none" stroke="#1e293b" stroke-width="10" stroke-linejoin="round" />
-      <path d="${track.path}" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 4" />
-      <line x1="${pitStartX}" y1="130" x2="${pitStartX}" y2="${pitY}" stroke="#64748b" stroke-width="2" />
-      <line x1="${pitStartX}" y1="${pitY}" x2="${pitEndX}" y2="${pitY}" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" />
-      <line x1="${pitEndX}" y1="${pitY}" x2="${pitEndX}" y2="130" stroke="#64748b" stroke-width="2" />
-      <text x="115" y="156" text-anchor="middle" fill="#64748b" font-size="7" font-weight="700">PIT LANE</text>
-      <line x1="150" y1="122" x2="150" y2="138" stroke="#e10600" stroke-width="2.5" />
+    <svg id="live-track-svg" viewBox="0 0 600 400" preserveAspectRatio="xMidYMid meet" class="w-full h-40 sm:h-48 lg:h-60 bg-f1bg rounded-xl border border-f1border/70 p-1">
+      <path d="${trackPath}" fill="none" stroke="#1e293b" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="${trackPath}" fill="none" stroke="#334155" stroke-width="19" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="10 10" opacity="0.65" />
+      <path id="live-track-main-path" d="${trackPath}" fill="none" stroke="#3f4c60" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="${trackPath}" fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 6" opacity="0.6" />
+
+      <line x1="${(sfPt.x - sfPt.nx * 14).toFixed(1)}" y1="${(sfPt.y - sfPt.ny * 14).toFixed(1)}" x2="${(sfPt.x + sfPt.nx * 14).toFixed(1)}" y2="${(sfPt.y + sfPt.ny * 14).toFixed(1)}" stroke="#e10600" stroke-width="4" stroke-linecap="round" />
+      <line x1="${(sfPt.x - sfPt.nx * 14).toFixed(1)}" y1="${(sfPt.y - sfPt.ny * 14).toFixed(1)}" x2="${(sfPt.x + sfPt.nx * 14).toFixed(1)}" y2="${(sfPt.y + sfPt.ny * 14).toFixed(1)}" stroke="#ffffff" stroke-width="3.5" stroke-dasharray="4 4" />
+
+      <line x1="${(s1Bound.x - s1Bound.nx * 11).toFixed(1)}" y1="${(s1Bound.y - s1Bound.ny * 11).toFixed(1)}" x2="${(s1Bound.x + s1Bound.nx * 11).toFixed(1)}" y2="${(s1Bound.y + s1Bound.ny * 11).toFixed(1)}" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" />
+      <line x1="${(s2Bound.x - s2Bound.nx * 11).toFixed(1)}" y1="${(s2Bound.y - s2Bound.ny * 11).toFixed(1)}" x2="${(s2Bound.x + s2Bound.nx * 11).toFixed(1)}" y2="${(s2Bound.y + s2Bound.ny * 11).toFixed(1)}" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" />
+
+      <g font-family="JetBrains Mono, monospace" font-size="11" font-weight="800" text-anchor="middle">
+        <rect x="${(s1Mid.x + s1Mid.nx * 24 - 13).toFixed(1)}" y="${(s1Mid.y + s1Mid.ny * 24 - 9).toFixed(1)}" width="26" height="16" rx="4" fill="#0f172a" stroke="#38bdf8" stroke-width="1" />
+        <text x="${(s1Mid.x + s1Mid.nx * 24).toFixed(1)}" y="${(s1Mid.y + s1Mid.ny * 24 + 3).toFixed(1)}" fill="#38bdf8">S1</text>
+
+        <rect x="${(s2Mid.x + s2Mid.nx * 24 - 13).toFixed(1)}" y="${(s2Mid.y + s2Mid.ny * 24 - 9).toFixed(1)}" width="26" height="16" rx="4" fill="#0f172a" stroke="#fbbf24" stroke-width="1" />
+        <text x="${(s2Mid.x + s2Mid.nx * 24).toFixed(1)}" y="${(s2Mid.y + s2Mid.ny * 24 + 3).toFixed(1)}" fill="#fbbf24">S2</text>
+
+        <rect x="${(s3Mid.x + s3Mid.nx * 24 - 13).toFixed(1)}" y="${(s3Mid.y + s3Mid.ny * 24 - 9).toFixed(1)}" width="26" height="16" rx="4" fill="#0f172a" stroke="#c084fc" stroke-width="1" />
+        <text x="${(s3Mid.x + s3Mid.nx * 24).toFixed(1)}" y="${(s3Mid.y + s3Mid.ny * 24 + 3).toFixed(1)}" fill="#c084fc">S3</text>
+      </g>
+
+      <line x1="${pitStartX}" y1="${pitY}" x2="${pitEndX}" y2="${pitY}" stroke="#475569" stroke-width="8" stroke-linecap="round" />
+      <line x1="${pitStartX}" y1="${pitY}" x2="${pitEndX}" y2="${pitY}" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 6" />
+      <text x="300" y="388" text-anchor="middle" fill="#64748b" font-size="11" font-weight="800" font-family="JetBrains Mono, monospace">PIT LANE · ${Number(track.pitLaneLossSec || 21.5).toFixed(1)}s</text>
+
       ${renderedDots}
     </svg>
   `;
-}
-
-const __trackSampleCache = {};
-function getCachedTrackPoints(roundKey, pathD) {
-  if (__trackSampleCache[roundKey]) return __trackSampleCache[roundKey];
-  try {
-    const svgNS = 'http://www.w3.org/2000/svg';
-    const tempSvg = document.createElementNS(svgNS, 'svg');
-    const tempPath = document.createElementNS(svgNS, 'path');
-    tempPath.setAttribute('d', pathD);
-    tempSvg.appendChild(tempPath);
-    const totalLen = tempPath.getTotalLength();
-    const samples = [];
-    const steps = 160;
-    for (let i = 0; i < steps; i++) {
-      const pt = tempPath.getPointAtLength((i / steps) * totalLen);
-      samples.push({ x: pt.x, y: pt.y });
-    }
-    __trackSampleCache[roundKey] = samples;
-    return samples;
-  } catch (e) {
-    return [];
-  }
 }
 
 // =========================================================
@@ -1424,6 +1562,7 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
                     </div>
                   </div>
                   ${cutoffDeltaText ? `<div class="text-[10px] font-mono-num font-bold ${isSafeZone ? 'text-emerald-400' : 'text-red-400'}">${cutoffDeltaText}</div>` : ''}
+                  <div id="quali-sectors-${up.driverId}">${typeof renderQualiSectorStripHtml === 'function' ? renderQualiSectorStripHtml(q, up) : ''}</div>
                   ${up.lastErrorNote ? `<div class="text-[10px] text-red-400 font-bold">${up.lastErrorNote}</div>` : ''}
                   ${!isElim ? `
                     <div class="grid grid-cols-2 gap-2">
@@ -1473,13 +1612,14 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
             ? (p.tyre || (q.isWet ? 'I' : 'S'))
             : (p.bestLapTyre || p.tyre || (q.isWet ? 'I' : 'S'));
           return `
-            <div class="flex items-center justify-between text-xs bg-f1bg px-2.5 py-1.5 rounded-lg ${p.isUser ? 'border border-f1red/70' : ''} ${isCutoff ? 'opacity-65' : ''}">
+            <div class="flex items-center justify-between gap-2 text-xs bg-f1bg px-2.5 py-1.5 rounded-lg ${p.isUser ? 'border border-f1red/70' : ''} ${isCutoff ? 'opacity-65' : ''}">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="font-mono-num font-black w-5 shrink-0 ${isCutoff ? 'text-red-400' : 'text-slate-400'}">${idx + 1}</span>
                 <span class="w-2 h-2 rounded-full shrink-0" style="background:${p.teamColor}"></span>
                 <span class="font-bold text-white truncate">${p.name}</span>
               </div>
               <div class="flex items-center gap-1.5 font-mono-num text-[11px] shrink-0">
+                ${p.isUser ? `<span id="quali-tower-sectors-${p.driverId}" class="inline-flex items-center gap-0.5 shrink-0">${typeof renderQualiTimingMiniSectorsHtml === 'function' ? renderQualiTimingMiniSectorsHtml(q, p) : ''}</span>` : ''}
                 <span class="text-slate-400">${p.status === 'pit' ? 'BOX' : 'PISTA'}</span>
                 ${getTyreBadgeHtml(shownTyre, 'xs')}
                 <span class="text-sky-300 font-bold w-16 text-right">${formatLapTime(p.bestLapSec)}</span>
@@ -1533,7 +1673,7 @@ function renderStrategyConfiguratorBlock(track, uDrivers, isLiveOverlay = false)
       ` : ''}
 
       <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/80 space-y-1">
-        <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Durata Stimata Mescola su ${track.name} (Degrado ${track.tyreDeg}/3)</div>
+        <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Durata Stimata Mescola su ${track.name} (Usura x${Number(track.tyreWearFactor || 1).toFixed(2)} · Box ~${Number(track.pitLaneLossSec || 21.5).toFixed(1)}s · Sorpassi ${typeof getOvertakingDifficultyLabel === 'function' ? getOvertakingDifficultyLabel(track.overtakingDifficulty) : 'Media'})</div>
         <div class="grid grid-cols-3 gap-1.5 text-center font-mono-num text-xs">
           <div class="rounded-lg py-1.5 px-1 border" style="background:rgba(255,59,48,0.12); border-color:rgba(255,59,48,0.5);">
             <div class="flex items-center justify-center gap-1">${getTyreBadgeHtml('S', 'xs')}<span class="font-black" style="color:#ff3b30;">SOFT</span></div>
@@ -1812,7 +1952,8 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
   if (activeUserCars.length === 2) {
     const aheadCar = activeUserCars[0];
     const behindCar = activeUserCars[1];
-    const gapPairSec = Math.max(0, (aheadCar.distanceLaps - behindCar.distanceLaps) * (track.baseLap || 85));
+    const refBaseLap = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85);
+    const gapPairSec = Math.max(0, (aheadCar.distanceLaps - behindCar.distanceLaps) * refBaseLap);
     const cooldownLeft = Math.max(0, (race.teamOrderCooldownLap || 0) - (race.currentLap || 0));
     const inRange = gapPairSec <= 3.5;
     teamOrderHtml = `
@@ -1947,6 +2088,13 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
                     <span id="car-wear-text-${uc.driverId}" class="font-mono-num ${wearTextColor}">Usura ${wearPct}% (Vita ${lifePct}%)${!isSprint ? ` · Pit ${uc.pitStops}/${uc.plannedStops}` : ''}</span>
                   </div>
                 </div>
+                ${Array.isArray(uc.lastSectors) && uc.lastSectors.length === 3 ? `
+                  <div id="car-sectors-${uc.driverId}" class="flex items-center justify-between text-[10px] font-mono-num bg-f1bg/80 px-2 py-1 rounded-lg border border-f1border/60 text-slate-300">
+                    <span><strong class="text-sky-300">S1</strong> ${uc.lastSectors[0].toFixed(2)}s</span>
+                    <span><strong class="text-amber-300">S2</strong> ${uc.lastSectors[1].toFixed(2)}s</span>
+                    <span><strong class="text-purple-300">S3</strong> ${uc.lastSectors[2].toFixed(2)}s</span>
+                  </div>
+                ` : ''}
                 ${weatherMismatch ? `
                   <div class="text-[10px] font-bold text-red-400 flex items-center gap-1">⚠️ Gomma ${getTyreBadgeHtml(uc.tyre, 'xs')} inadatta al meteo attuale (${race.weather}): rientra ai box!</div>
                 ` : (needsSecondCompoundWarn ? `
@@ -2243,8 +2391,11 @@ function renderWeekendView() {
         <div>
           <span class="text-[10px] font-extrabold uppercase tracking-wider text-f1red">${getWeekendDayBadge(w)} • GP ${track.round}/${CALENDAR_2026.length}</span>
           <h2 class="text-base font-extrabold text-white">${track.flag} ${track.name} — ${track.circuit}</h2>
+          <div class="text-[10px] font-mono-num text-slate-400">
+            ${track.lengthKm ? `${track.lengthKm.toFixed(3)} km · ` : ''}${track.corners || 15} Curve · Carico ${track.downforceReq || track.downforce}/10 · DRS ${track.drsZones || 2} · Box ~${Number(track.pitLaneLossSec || 21.5).toFixed(1)}s · Sorpassi ${typeof getOvertakingDifficultyLabel === 'function' ? getOvertakingDifficultyLabel(track.overtakingDifficulty) : 'Media'}
+          </div>
         </div>
-        <span class="text-[10px] font-mono-num text-slate-400">${w.phase === 'sprint_race' || w.phase === 'sprint_strategy' ? `${getSprintLaps(track)} Giri (Sprint)` : `${track.laps} Giri`} • Deg ${track.tyreDeg}/3</span>
+        <span class="text-[10px] font-mono-num text-slate-400 shrink-0">${w.phase === 'sprint_race' || w.phase === 'sprint_strategy' ? `${getSprintLaps(track)} Giri (Sprint)` : `${track.laps} Giri`} • Usura x${Number(track.tyreWearFactor || 1).toFixed(2)}</span>
       </div>
 
       ${w.phase === 'fp' ? renderFpPhase(w, track, uDrivers) : ''}

@@ -4,14 +4,16 @@ function initWeekendState(roundNum, userTeamId, drivers) {
   const d1 = userDrivers[0];
   const d2 = userDrivers[1];
 
-  const baseSusp = Math.max(1, Math.min(10, Math.round((track.downforce + (10 - track.topSpeed)) / 2)));
+  const dfReq = track.downforceReq ?? track.downforce ?? 6;
+  const highDeg = (track.tyreWearFactor ?? 1.0) >= 1.24 || track.tyreDeg === 3;
+  const baseSusp = Math.max(1, Math.min(10, Math.round((dfReq + (10 - track.topSpeed)) / 2)));
   const baseBrake = Math.max(1, Math.min(10, 11 - track.topSpeed));
-  const baseRide = Math.max(1, Math.min(10, track.tyreDeg === 3 ? 6 : (track.downforce >= 8 ? 5 : 7)));
-  const baseDiff = Math.max(1, Math.min(10, track.tyreDeg === 3 ? 6 : 5));
+  const baseRide = Math.max(1, Math.min(10, highDeg ? 6 : (dfReq >= 8 ? 5 : 7)));
+  const baseDiff = Math.max(1, Math.min(10, highDeg ? 6 : 5));
 
-  const targetD1 = { wing: track.downforce, susp: baseSusp, brake: baseBrake, ride: baseRide, diff: baseDiff };
+  const targetD1 = { wing: dfReq, susp: baseSusp, brake: baseBrake, ride: baseRide, diff: baseDiff };
   const targetD2 = {
-    wing: Math.max(1, Math.min(10, track.downforce - (track.downforce > 6 ? 1 : -1))),
+    wing: Math.max(1, Math.min(10, dfReq - (dfReq > 6 ? 1 : -1))),
     susp: Math.max(1, Math.min(10, baseSusp + (baseSusp < 8 ? 1 : -1))),
     brake: baseBrake,
     ride: Math.max(1, Math.min(10, baseRide + (baseRide < 9 ? 1 : -1))),
@@ -62,8 +64,8 @@ function initWeekendState(roundNum, userTeamId, drivers) {
 function buildPilotRecommendedStrategy(track, driver, gridPos = 10, isWet = false) {
   const laps = track.laps || 56;
   const tyreSkill = driver?.tyreMgmt ?? 84;
-  const isHighDeg = track.tyreDeg === 3;
-  const isLowDeg = track.tyreDeg === 1;
+  const isHighDeg = (track.tyreWearFactor ?? 1.0) >= 1.24 || track.tyreDeg === 3;
+  const isLowDeg = (track.tyreWearFactor ?? 1.0) <= 0.85 || track.tyreDeg === 1;
 
   if (isWet) {
     const p1 = Math.round(laps * 0.50);
@@ -321,14 +323,19 @@ function computeCarPaceScore(driver, team, track, setupConf = 65, isWet = false,
   const carNum = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(driver.id) : 1;
   const carSpecs = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(team.id, carNum) : team;
 
+  const dfReq = track.downforceReq ?? track.downforce ?? 6;
+  const aeroFocus = (dfReq - 5.5) / 4.5;
+  const aeroChassisScore = carSpecs.aero * 0.62 + carSpecs.chassis * 0.38;
+  const drsFactor = ((track.drsZones || 2) - 2) * ((carSpecs.pu - 80) * 0.06);
+
   // Nella Sprint (poca benzina e niente gestione lunga), Aero + PU e velocità pura pesano di più rispetto a Telaio/Consumo gomme
   const baseCar = isSprintMode
     ? (carSpecs.aero * 0.40 + carSpecs.pu * 0.38 + carSpecs.chassis * 0.22)
     : (carSpecs.aero * 0.36 + carSpecs.pu * 0.34 + carSpecs.chassis * 0.30);
 
   const trackDnaBonus = isSprintMode
-    ? ((track.downforce - 5) * ((carSpecs.aero - 80) * 0.045) + (track.topSpeed - 5) * ((carSpecs.pu - 80) * 0.055))
-    : ((track.downforce - 5) * ((carSpecs.aero - 80) * 0.04) + (track.topSpeed - 5) * ((carSpecs.pu - 80) * 0.04));
+    ? (aeroFocus * (aeroChassisScore - 80) * 0.24 - aeroFocus * (carSpecs.pu - 80) * 0.20 + drsFactor * 1.15)
+    : (aeroFocus * (aeroChassisScore - 80) * 0.22 - aeroFocus * (carSpecs.pu - 80) * 0.18 + drsFactor);
 
   const driverSkill = isSprintMode
     ? (driver.pace * 0.58 + driver.cons * 0.27 + driver.tyreMgmt * 0.15)
@@ -381,8 +388,9 @@ function buildGridFromQuali(track, isWet) {
     let conf = 65;
     if (d.id === uDrivers[0]?.id) conf = w.fp?.d1?.confidence ?? 55;
     if (d.id === uDrivers[1]?.id) conf = w.fp?.d2?.confidence ?? 55;
+    const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
     const score = computeCarPaceScore(d, tm, track, conf, isWet) + (Math.random() * 2.4 - 1.2);
-    const rawSec = track.baseLap - (score - 82) * 0.14 + (Math.random() * 0.35);
+    const rawSec = trackBase - (score - 82) * 0.14 + (Math.random() * 0.35);
     const gridPenalty = typeof getDriverCarWearState === 'function' ? (getDriverCarWearState(d.id).pendingGridPenalty || 0) : 0;
     return {
       driverId: d.id,
@@ -418,9 +426,11 @@ function buildPilotRecommendedSprintStrategy(track, driver, gridPos = 10, isWet 
       note: `${driver?.code || 'Pilota'}: "Sprint bagnata (${sprintLaps} giri): partiamo su Intermedie senza sosta prevista."`
     };
   }
-  const useMedium = track.tyreDeg === 3 && (tyreSkill < 88 || sprintLaps >= 19);
+  const highWear = (track.tyreWearFactor ?? 1.0) >= 1.24 || track.tyreDeg === 3;
+  const lowWear = (track.tyreWearFactor ?? 1.0) <= 0.85 || track.tyreDeg === 1;
+  const useMedium = highWear && (tyreSkill < 88 || sprintLaps >= 19);
   const tyre = useMedium ? 'M' : 'S';
-  const push = useMedium ? 'push' : (track.tyreDeg === 1 ? 'push' : 'balanced');
+  const push = useMedium ? 'push' : (lowWear ? 'push' : 'balanced');
   const note = useMedium
     ? `${driver?.code || 'Pilota'}: "Degrado alto sui ${sprintLaps} giri: con la Medium evito il crollo nel finale e non devo fermarmi."`
     : `${driver?.code || 'Pilota'}: "Gara secca da ${sprintLaps} giri senza pit obbligatorio: vado su Soft per attaccare subito!"`;
@@ -524,8 +534,14 @@ function initLiveQualifyingSession(isSprint = false) {
       trackProgress: 0,
       pitProgress: 0.2 + ((idx % 11) * 0.06),
       lapStartTime: 0,
-      expectedLapSec: track.baseLap,
+      expectedLapSec: typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0),
       bestLapSec: 999,
+      lastSectors: null,
+      bestSectors: null,
+      personalBestSectors: [999, 999, 999],
+      lastSectorEval: [null, null, null],
+      pendingHotlap: null,
+      hotlapSectorStage: 0,
       lastErrorNote: '',
       runsDone: 0,
       nextAiReleaseSec: (isSprint ? 25 : 40) + idx * (isSprint ? 18 : 28)
@@ -544,6 +560,8 @@ function initLiveQualifyingSession(isSprint = false) {
     stageFinished: false,
     allFinished: false,
     eventsExpanded: false,
+    overallBestSectors: [999, 999, 999],
+    overallBestSectorDriverIds: [null, null, null],
     participants,
     events: [
       isSprint
@@ -632,7 +650,8 @@ function sendQualiDriverOut(driverId) {
   p.status = 'outlap';
   p.pitProgress = 0.85;
   p.trackProgress = 0.0;
-  p.expectedLapSec = track.baseLap + 6.5;
+  const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
+  p.expectedLapSec = trackBase + 6.5;
   p.lastErrorNote = '';
   q.events.unshift(`BOX ${p.code}: esce in pista con gomme ${p.tyre} (rischio ${p.risk}).`);
   saveGame();
@@ -647,9 +666,150 @@ function abortQualiDriverToPit(driverId) {
   p.status = 'pit';
   p.trackProgress = 0;
   p.pitProgress = 0.45;
+  p.pendingHotlap = null;
+  p.hotlapSectorStage = 0;
   q.events.unshift(`BOX ${p.code}: rientra anticipatamente ai box.`);
   saveGame();
   renderApp();
+}
+
+function ensureQualiSectorTracking(q) {
+  if (!q) return;
+  if (!Array.isArray(q.overallBestSectors) || q.overallBestSectors.length !== 3) {
+    q.overallBestSectors = [999, 999, 999];
+  }
+  if (!Array.isArray(q.overallBestSectorDriverIds) || q.overallBestSectorDriverIds.length !== 3) {
+    q.overallBestSectorDriverIds = [null, null, null];
+  }
+}
+
+function ensureParticipantSectorTracking(p) {
+  if (!p) return;
+  if (!Array.isArray(p.personalBestSectors) || p.personalBestSectors.length !== 3) {
+    p.personalBestSectors = [999, 999, 999];
+  }
+  if (!Array.isArray(p.lastSectorEval) || p.lastSectorEval.length !== 3) {
+    p.lastSectorEval = [null, null, null];
+  }
+}
+
+function recordQualiSectorSplit(q, p, sectorIdx, sectorSec) {
+  if (!q || !p || sectorIdx < 0 || sectorIdx > 2 || typeof sectorSec !== 'number' || !Number.isFinite(sectorSec)) return;
+  ensureQualiSectorTracking(q);
+  ensureParticipantSectorTracking(p);
+  if (!Array.isArray(p.lastSectors) || p.lastSectors.length !== 3) {
+    p.lastSectors = [null, null, null];
+  }
+
+  const prevPersonalBest = p.personalBestSectors[sectorIdx] ?? 999;
+  const improvedSelf = sectorSec <= prevPersonalBest + 0.0005;
+  if (sectorSec < prevPersonalBest) {
+    p.personalBestSectors[sectorIdx] = sectorSec;
+  }
+
+  p.lastSectors[sectorIdx] = sectorSec;
+  p.lastSectorEval[sectorIdx] = improvedSelf ? 'pb' : 'slower';
+
+  const prevOverall = q.overallBestSectors[sectorIdx] ?? 999;
+  if (sectorSec < prevOverall) {
+    q.overallBestSectors[sectorIdx] = sectorSec;
+    q.overallBestSectorDriverIds[sectorIdx] = p.driverId;
+  }
+}
+
+function getQualiSectorStatus(q, p, sectorIdx) {
+  if (!p || !Array.isArray(p.lastSectors) || p.lastSectors[sectorIdx] == null) return null;
+  const val = p.lastSectors[sectorIdx];
+  const ovBest = q?.overallBestSectors?.[sectorIdx] ?? 999;
+  const ovDrv = q?.overallBestSectorDriverIds?.[sectorIdx] || null;
+  if ((ovDrv === p.driverId || val <= ovBest + 0.0005) && val <= ovBest + 0.001) {
+    return 'purple';
+  }
+  if (p.lastSectorEval?.[sectorIdx] === 'pb') {
+    return 'green';
+  }
+  return 'yellow';
+}
+
+function renderQualiSectorStripHtml(q, p) {
+  const hasAnySector = Array.isArray(p?.lastSectors) && p.lastSectors.some(v => typeof v === 'number');
+  if (!hasAnySector) {
+    return `
+      <div class="grid grid-cols-3 gap-1.5 text-[10px] font-mono-num">
+        ${['S1', 'S2', 'S3'].map(lbl => `
+          <div class="px-2 py-1 rounded-lg border bg-f1bg/80 border-f1border/60 text-slate-500 flex items-center justify-between">
+            <span class="font-black">${lbl}</span>
+            <span>--</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+  const clsMap = {
+    purple: {
+      box: 'bg-purple-600/35 border-purple-400 text-purple-100',
+      label: 'text-purple-300',
+      style: '',
+      title: 'Miglior settore assoluto di tutti'
+    },
+    green: {
+      box: 'bg-emerald-600/30 border-emerald-400 text-emerald-100',
+      label: 'text-emerald-300',
+      style: '',
+      title: 'Migliora il proprio record personale'
+    },
+    yellow: {
+      box: 'border text-yellow-400',
+      label: 'text-yellow-500',
+      style: 'background-color: rgba(133, 77, 14, 0.48); border-color: #a16207; color: #facc15;',
+      title: 'Peggiora rispetto al proprio miglior settore'
+    },
+    pending: {
+      box: 'bg-f1bg/80 border-f1border/60 text-slate-500',
+      label: 'text-slate-500',
+      style: '',
+      title: 'Settore in corso'
+    }
+  };
+  return `
+    <div class="space-y-1">
+      <div class="grid grid-cols-3 gap-1.5 text-[10px] font-mono-num">
+        ${[0, 1, 2].map(idx => {
+          const val = p.lastSectors[idx];
+          const status = val != null ? getQualiSectorStatus(q, p, idx) : 'pending';
+          const st = clsMap[status] || clsMap.pending;
+          return `
+            <div title="${st.title}" style="${st.style}" class="px-2 py-1 rounded-lg border flex items-center justify-between ${st.box}">
+              <span class="font-black ${st.label}">S${idx + 1}</span>
+              <span class="font-bold">${val != null ? `${val.toFixed(2)}s` : '--'}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+      <div class="flex items-center justify-end gap-2.5 text-[9px] text-slate-400 px-0.5">
+        <span class="inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-purple-400"></span>Miglior tutti</span>
+        <span class="inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>Migliora</span>
+        <span class="inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full" style="background:#a16207"></span>Peggiora</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderQualiTimingMiniSectorsHtml(q, p) {
+  if (!p?.isUser || !Array.isArray(p.lastSectors) || !p.lastSectors.some(v => typeof v === 'number')) {
+    return '';
+  }
+  const colorMap = {
+    purple: 'background-color: rgba(147, 51, 234, 0.42); border-color: #c084fc; color: #f3e8ff;',
+    green: 'background-color: rgba(5, 150, 105, 0.35); border-color: #34d399; color: #d1fae5;',
+    yellow: 'background-color: rgba(133, 77, 14, 0.55); border-color: #a16207; color: #facc15;',
+    pending: 'background-color: rgba(15, 23, 42, 0.7); border-color: #334155; color: #64748b;'
+  };
+  return [0, 1, 2].map(idx => {
+    const val = p.lastSectors[idx];
+    const st = val != null ? getQualiSectorStatus(q, p, idx) : 'pending';
+    return `<span style="${colorMap[st]}" class="inline-flex items-center justify-center px-1 py-0.5 rounded border text-[8px] font-mono-num font-black leading-none">S${idx + 1}</span>`;
+  }).join('');
 }
 
 function computeQualiHotLapResult(p, track, isWet, qObj = null) {
@@ -693,10 +853,18 @@ function computeQualiHotLapResult(p, track, isWet, qObj = null) {
   }
 
   const sessionMode = q?.isSprint ? 'sprint_quali' : 'quali';
+  const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
   const score = computeCarPaceScore(drv, tm, track, conf, isWet, sessionMode);
-  const rawLap = track.baseLap - (score - 82) * 0.14 + (comp.paceBonus * 0.65) + riskCfg.paceGain + gripTimePenalty + weatherMismatchPen + errorPenalty + (Math.random() * 0.28 - 0.14);
+  const rawLap = trackBase - (score - 82) * 0.14 + (comp.paceBonus * 0.65) + riskCfg.paceGain + gripTimePenalty + weatherMismatchPen + errorPenalty + (Math.random() * 0.28 - 0.14);
+  const lapSec = Math.max(58.0, Number(rawLap.toFixed(3)));
+  const carNum = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(drv?.id) : 1;
+  const carSpecs = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(tm?.id, carNum) : tm;
+  const sectors = typeof computeSectorSplits === 'function'
+    ? computeSectorSplits(lapSec, track.sectorsPct, carSpecs, track)
+    : [Number((lapSec * 0.33).toFixed(3)), Number((lapSec * 0.34).toFixed(3)), Number((lapSec * 0.33).toFixed(3))];
   return {
-    lapSec: Math.max(58.0, Number(rawLap.toFixed(3))),
+    lapSec,
+    sectors,
     errorMsg
   };
 }
@@ -723,6 +891,11 @@ function tickLiveQualifying(dtSec) {
   const pushWindowLeft = q.isSprint ? 240 : 320;
   const maxAiRuns = q.isSprint ? (q.stageIndex === 2 ? 1 : 2) : 2;
 
+  const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
+  const sPcts = Array.isArray(track.sectorsPct) && track.sectorsPct.length === 3 ? track.sectorsPct : [0.33, 0.34, 0.33];
+  const s1Boundary = sPcts[0];
+  const s2Boundary = sPcts[0] + sPcts[1];
+
   activeList.forEach((p, idx) => {
     if (!p.isUser && p.status === 'pit' && q.timeLeftSec > minReleaseLeft && elapsedInStage >= p.nextAiReleaseSec && p.runsDone < maxAiRuns) {
       p.tyre = q.isWet ? 'I' : (stageObj.mandatoryDryTyre || 'S');
@@ -730,27 +903,60 @@ function tickLiveQualifying(dtSec) {
       p.status = 'outlap';
       p.pitProgress = 0.85;
       p.trackProgress = 0;
-      p.expectedLapSec = track.baseLap + 6.0;
+      p.expectedLapSec = trackBase + 6.0;
       p.nextAiReleaseSec = elapsedInStage + (q.isSprint ? 260 : 420) + (idx % 5) * 16;
     }
 
     if (p.status === 'outlap' || p.status === 'hotlap' || p.status === 'inlap') {
-      const lapDuration = Math.max(55, p.expectedLapSec || track.baseLap);
+      const lapDuration = Math.max(55, p.expectedLapSec || trackBase);
       p.trackProgress += simDelta / lapDuration;
+
+      if (p.status === 'hotlap') {
+        if (!p.pendingHotlap) {
+          p.pendingHotlap = computeQualiHotLapResult(p, track, q.isWet, q);
+          p.expectedLapSec = p.pendingHotlap.lapSec;
+          p.hotlapSectorStage = 0;
+        }
+        if (p.hotlapSectorStage === 0 && p.trackProgress >= s1Boundary) {
+          p.lastSectors = [null, null, null];
+          p.lastSectorEval = [null, null, null];
+          recordQualiSectorSplit(q, p, 0, p.pendingHotlap.sectors[0]);
+          p.hotlapSectorStage = 1;
+        }
+        if (p.hotlapSectorStage <= 1 && p.trackProgress >= s2Boundary) {
+          recordQualiSectorSplit(q, p, 1, p.pendingHotlap.sectors[1]);
+          p.hotlapSectorStage = 2;
+        }
+      }
 
       if (p.trackProgress >= 1.0) {
         p.trackProgress -= 1.0;
         if (p.status === 'outlap') {
           p.status = 'hotlap';
-          p.expectedLapSec = track.baseLap;
+          p.pendingHotlap = computeQualiHotLapResult(p, track, q.isWet, q);
+          p.expectedLapSec = p.pendingHotlap.lapSec;
+          p.hotlapSectorStage = 0;
           if (p.isUser) q.events.unshift(`⏱️ ${p.code} lancia il giro veloce (${p.tyre} • ${p.risk})!`);
         } else if (p.status === 'hotlap') {
-          const res = computeQualiHotLapResult(p, track, q.isWet, q);
+          const res = p.pendingHotlap || computeQualiHotLapResult(p, track, q.isWet, q);
+          if ((p.hotlapSectorStage || 0) === 0) {
+            p.lastSectors = [null, null, null];
+            p.lastSectorEval = [null, null, null];
+            recordQualiSectorSplit(q, p, 0, res.sectors[0]);
+          }
+          if ((p.hotlapSectorStage || 0) <= 1) {
+            recordQualiSectorSplit(q, p, 1, res.sectors[1]);
+          }
+          recordQualiSectorSplit(q, p, 2, res.sectors[2]);
+          p.pendingHotlap = null;
+          p.hotlapSectorStage = 0;
+
           p.runsDone += 1;
           p.lastErrorNote = res.errorMsg;
           if (res.lapSec < p.bestLapSec) {
             p.bestLapSec = res.lapSec;
             p.bestLapTyre = p.tyre;
+            p.bestSectors = [...res.sectors];
           }
           if (res.errorMsg) {
             q.events.unshift(`${p.code}: ${formatLapTime(res.lapSec)} — ${res.errorMsg}`);
@@ -758,7 +964,7 @@ function tickLiveQualifying(dtSec) {
             q.events.unshift(`⚡ ${p.code} chiude in ${formatLapTime(res.lapSec)} (${p.tyre})`);
           }
           p.status = 'inlap';
-          p.expectedLapSec = track.baseLap + 8.0;
+          p.expectedLapSec = trackBase + 8.0;
         } else if (p.status === 'inlap') {
           p.status = 'pit';
           p.trackProgress = 0;
@@ -801,13 +1007,26 @@ function skipToEndOfCurrentQualiStage() {
       } else if (q.isSprint && !q.isWet && stageObj.mandatoryDryTyre) {
         p.tyre = stageObj.mandatoryDryTyre;
       }
-      const res = computeQualiHotLapResult(p, track, q.isWet, q);
+      const res = (p.status === 'hotlap' && p.pendingHotlap)
+        ? p.pendingHotlap
+        : computeQualiHotLapResult(p, track, q.isWet, q);
+      const startStage = (p.status === 'hotlap' && p.pendingHotlap) ? (p.hotlapSectorStage || 0) : 0;
+      if (startStage === 0) {
+        p.lastSectors = [null, null, null];
+        p.lastSectorEval = [null, null, null];
+      }
+      for (let s = startStage; s < 3; s++) {
+        recordQualiSectorSplit(q, p, s, res.sectors[s]);
+      }
       if (res.lapSec < p.bestLapSec) {
         p.bestLapSec = res.lapSec;
         p.bestLapTyre = p.tyre;
+        p.bestSectors = [...res.sectors];
       }
       p.lastErrorNote = res.errorMsg;
     }
+    p.pendingHotlap = null;
+    p.hotlapSectorStage = 0;
     p.status = 'pit';
     p.trackProgress = 0;
   });
@@ -857,7 +1076,7 @@ function finishCurrentQualiStage() {
           teamColor: p.teamColor,
           isUser: p.isUser,
           tyre: p.bestLapTyre || p.tyre,
-          bestLap: p.bestLapSec < 900 ? p.bestLapSec : (CALENDAR_2026[gameState.round - 1]?.baseLap || 85) + 3.0
+          bestLap: p.bestLapSec < 900 ? p.bestLapSec : ((typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(CALENDAR_2026[gameState.round - 1]) : (CALENDAR_2026[gameState.round - 1]?.baseLap || 85)) + 3.0)
         };
       });
 
@@ -919,9 +1138,18 @@ function advanceToNextQualiStage() {
     q.trackGrip = Math.min(100, Number(((q.trackGrip || 76) + 2.5).toFixed(1)));
   }
 
+  q.overallBestSectors = [999, 999, 999];
+  q.overallBestSectorDriverIds = [null, null, null];
+
   q.participants.filter(p => !p.eliminatedIn).forEach((p, idx) => {
     p.bestLapSec = 999;
     p.bestLapTyre = null;
+    p.lastSectors = null;
+    p.bestSectors = null;
+    p.personalBestSectors = [999, 999, 999];
+    p.lastSectorEval = [null, null, null];
+    p.pendingHotlap = null;
+    p.hotlapSectorStage = 0;
     p.status = 'pit';
     p.trackProgress = 0;
     p.runsDone = 0;
@@ -1169,7 +1397,8 @@ function startLiveSprintRace() {
     const myStrat = isD1 ? strat.d1 : (isD2 ? strat.d2 : null);
 
     // Nella Sprint non c'è sosta obbligatoria: IA parte su Soft o Medium (su degrado alto)
-    const aiUseMed = track.tyreDeg === 3 && ((drv?.tyreMgmt ?? 84) < 88 || idx % 2 === 1);
+    const highDegTrack = (track.tyreWearFactor ?? 1.0) >= 1.24 || track.tyreDeg === 3;
+    const aiUseMed = highDegTrack && ((drv?.tyreMgmt ?? 84) < 88 || idx % 2 === 1);
     const initTyre = myStrat ? myStrat.tyre : (isWet ? (weatherPlan.heavy ? 'W' : 'I') : (aiUseMed ? 'M' : 'S'));
     const pushMode = myStrat ? myStrat.push : (initTyre === 'M' ? 'push' : 'balanced');
 
@@ -1199,12 +1428,14 @@ function startLiveSprintRace() {
       pit2Tyre: 'S',
       inPit: false,
       pitTimer: 0,
-      pitDurationBase: 21.5,
+      pitDurationBase: Number(track.pitLaneLossSec || 21.5),
       wasPitLap: false,
       pushMode,
       retired: false,
       lastLapSec: g.bestLap,
       bestLapSec: 999,
+      lastSectors: null,
+      bestSectors: null,
       currentLapDuration: Math.max(58.0, g.bestLap + 1.4)
     };
   });
@@ -1262,7 +1493,7 @@ function startLiveRace() {
     const isD2 = drv?.id === uDrivers[1]?.id;
     const myStrat = isD1 ? strat.d1 : (isD2 ? strat.d2 : null);
 
-    const aiTwoStops = track.tyreDeg === 3 && (idx % 3 === 0);
+    const aiTwoStops = ((track.tyreWearFactor ?? 1.0) >= 1.24 || track.tyreDeg === 3) && (idx % 3 === 0);
     const initTyre = myStrat ? myStrat.startTyre : (isWet ? (weatherPlan.heavy ? 'W' : 'I') : (idx % 2 === 0 ? 'M' : 'H'));
     const pit1Lap = myStrat ? myStrat.pit1Lap : Math.round(track.laps * (aiTwoStops ? 0.33 : 0.46 + (idx % 4) * 0.03));
     let pit1Tyre = myStrat ? myStrat.pit1Tyre : (initTyre === 'H' ? 'M' : 'H');
@@ -1303,12 +1534,14 @@ function startLiveRace() {
       pit2Tyre,
       inPit: false,
       pitTimer: 0,
-      pitDurationBase: 21.5,
+      pitDurationBase: Number(track.pitLaneLossSec || 21.5),
       wasPitLap: false,
       pushMode,
       retired: false,
       lastLapSec: g.bestLap,
       bestLapSec: 999,
+      lastSectors: null,
+      bestSectors: null,
       currentLapDuration: g.bestLap + 2.5
     };
   });
@@ -1593,7 +1826,9 @@ function cancelUserPitOrder(driverId) {
 function computeTyreWearPerLap(car, track, race) {
   const drv = gameState.drivers.find(d => d.id === car.driverId);
   const comp = TYRE_COMPOUNDS[car.tyre] || TYRE_COMPOUNDS.M;
-  const degTrackMult = track.tyreDeg === 3 ? 1.24 : (track.tyreDeg === 2 ? 1.0 : 0.84);
+  const degTrackMult = track.tyreWearFactor
+    ? Number(track.tyreWearFactor)
+    : (track.tyreDeg === 3 ? 1.24 : (track.tyreDeg === 2 ? 1.0 : 0.84));
   const ruleDegMult = gameState.rules?.extraDegMultiplier || 1.0;
 
   const tyreSkill = drv?.tyreMgmt ?? 84;
@@ -1665,11 +1900,12 @@ function computeDynamicLapDuration(car, track, race) {
 
   const sessionMode = race.isSprint ? 'sprint' : 'race';
   const paceScore = computeCarPaceScore(drv, tm, track, 65, wetness >= 18, sessionMode);
+  const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
   // Nella Sprint si parte scarichi di benzina: ~0.9s più veloci rispetto al passo pieno della domenica
   const sprintFuelGain = race.isSprint ? -0.90 : 0.0;
   const scFactor = race.safetyCar ? 1.24 : (race.vsc ? 1.18 : 1.0);
 
-  const baseSec = Math.max(58.0, track.baseLap - (paceScore - 82) * 0.13 + comp.paceBonus + pushFactor + wearPenalty + wetMismatch + gripPenalty + sprintFuelGain + (Math.random() * 0.28 - 0.14));
+  const baseSec = Math.max(58.0, trackBase - (paceScore - 82) * 0.13 + comp.paceBonus + pushFactor + wearPenalty + wetMismatch + gripPenalty + sprintFuelGain + (Math.random() * 0.28 - 0.14));
   return Number((baseSec * scFactor).toFixed(3));
 }
 
@@ -1712,10 +1948,11 @@ function issueTeamOrderSwap(yieldDriverId, passDriverId) {
 
     const active = race.cars.filter(c => !c.retired).sort((a, b) => b.distanceLaps - a.distanceLaps);
     const leader = active[0];
+    const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
     active.forEach((c, idx) => {
       c.pos = idx + 1;
       if (idx === 0 || !leader) c.gapToLeader = 0;
-      else c.gapToLeader = Number((Math.max(0, leader.distanceLaps - c.distanceLaps) * (leader.currentLapDuration || track.baseLap)).toFixed(2));
+      else c.gapToLeader = Number((Math.max(0, leader.distanceLaps - c.distanceLaps) * (leader.currentLapDuration || trackBase)).toFixed(2));
     });
 
     if (yieldDrv?.role !== 'support' && yieldDrv?.trait !== 'team_player') {
@@ -1740,10 +1977,24 @@ function tickLiveRace(dtSec) {
   if (!race || race.paused || race.finished) return;
 
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
+  const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
   const simSec = dtSec * (race.speed || 1) * 6.5;
   const totalLaps = race.totalLaps || track.laps;
 
-  race.cars.forEach(car => {
+  // Ordine pre-tick per gestire scia, DRS e difficoltà sorpasso (overtakingDifficulty)
+  const sortedForTraffic = [...race.cars].filter(c => !c.retired).sort((a, b) => b.distanceLaps - a.distanceLaps);
+  const prevAheadMap = {};
+  let prevOnTrackCar = null;
+  sortedForTraffic.forEach(c => {
+    if (!c.inPit) {
+      if (prevOnTrackCar && (prevOnTrackCar.distanceLaps - c.distanceLaps) < 0.08) {
+        prevAheadMap[c.driverId] = prevOnTrackCar;
+      }
+      prevOnTrackCar = c;
+    }
+  });
+
+  sortedForTraffic.forEach(car => {
     if (car.retired) return;
 
     if (car.inPit) {
@@ -1798,9 +2049,38 @@ function tickLiveRace(dtSec) {
       return;
     }
 
-    const lapDur = Math.max(55.0, car.currentLapDuration || track.baseLap);
+    const lapDur = Math.max(55.0, car.currentLapDuration || trackBase);
+    const prevDist = car.distanceLaps;
     const deltaLaps = simSec / lapDur;
     car.distanceLaps += deltaLaps;
+
+    const carAhead = prevAheadMap[car.driverId];
+    if (carAhead && !carAhead.retired && !carAhead.inPit) {
+      const ovtDiff = Number(track.overtakingDifficulty ?? 0.50);
+      const followMargin = 0.0055 + ovtDiff * 0.0045;
+      if (race.safetyCar || race.vsc) {
+        if (car.distanceLaps > carAhead.distanceLaps - followMargin) {
+          car.distanceLaps = Math.max(prevDist, carAhead.distanceLaps - followMargin);
+        }
+      } else if (car.lap >= 1 && car.distanceLaps >= carAhead.distanceLaps - followMargin) {
+        const gapSecBefore = Math.max(0, (carAhead.distanceLaps - prevDist) * trackBase);
+        const paceAdv = (carAhead.currentLapDuration || trackBase) - lapDur;
+        const drsGain = (!race.isWet && gapSecBefore <= 1.1) ? (Number(track.drsZones || 2) * 0.14) : 0;
+        const tyreAdv = ((carAhead.tyreWear || 0) - (car.tyreWear || 0)) * 0.012;
+        const attDrv = gameState.drivers.find(d => d.id === car.driverId);
+        const defDrv = gameState.drivers.find(d => d.id === carAhead.driverId);
+        const traitAdv = (attDrv?.trait === 'attacker' ? 0.22 : 0) - (defDrv?.trait === 'tactician' ? 0.14 : 0);
+        const requiredDelta = 0.10 + ovtDiff * 1.15;
+
+        if ((paceAdv + drsGain + tyreAdv + traitAdv) < requiredDelta) {
+          car.distanceLaps = Math.max(prevDist, carAhead.distanceLaps - followMargin);
+        } else if ((car.isUser || carAhead.isUser) && car.distanceLaps > carAhead.distanceLaps && car.lastOvertakeLap !== car.lap) {
+          car.lastOvertakeLap = car.lap;
+          race.events.unshift(`🏎️ Sorpasso! ${car.code} supera ${carAhead.code} (G${Math.max(1, car.lap)}).`);
+        }
+      }
+    }
+
     car.totalTime += simSec;
 
     const loadMult = car.pushMode === 'push' ? 1.28 : (car.pushMode === 'conserve' ? 0.78 : 1.0);
@@ -1818,11 +2098,19 @@ function tickLiveRace(dtSec) {
     if (completedLapNow > car.lap) {
       car.lap = completedLapNow;
       car.lastLapSec = lapDur;
+      const tmForSec = getTeam(car.teamId);
+      const carNumForSec = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(car.driverId) : 1;
+      const specsForSec = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(car.teamId, carNumForSec) : tmForSec;
+      car.lastSectors = typeof computeSectorSplits === 'function'
+        ? computeSectorSplits(lapDur, track.sectorsPct, specsForSec, track)
+        : [Number((lapDur * 0.33).toFixed(3)), Number((lapDur * 0.34).toFixed(3)), Number((lapDur * 0.33).toFixed(3))];
+
       const isCleanFlyingLap = car.lap >= 2 && !car.wasPitLap && !race.safetyCar && !race.vsc;
       car.wasPitLap = false;
 
       if (car.lap >= 2 && isCleanFlyingLap && car.lastLapSec < car.bestLapSec) {
         car.bestLapSec = car.lastLapSec;
+        car.bestSectors = car.lastSectors;
       }
       if (isCleanFlyingLap && (!race.fastestLap || car.lastLapSec < race.fastestLap.lapSec)) {
         const hadPrior = !!race.fastestLap;
@@ -1907,7 +2195,11 @@ function tickLiveRace(dtSec) {
 
       if (shouldPit) {
         const crew = tm?.pitCrew || { skill: 80, consistency: 80, fatigue: 15 };
-        const transitBase = race.vsc ? 10.0 : (race.safetyCar ? 11.0 : 18.8);
+        const fullPitLoss = Number(track.pitLaneLossSec || 21.5);
+        const normalTransit = Math.max(12.5, fullPitLoss - 2.6);
+        const transitBase = race.vsc
+          ? Number((normalTransit * 0.54).toFixed(2))
+          : (race.safetyCar ? Number((normalTransit * 0.58).toFixed(2)) : normalTransit);
         const meanStop = typeof getEstimatedPitStopSeconds === 'function' ? getEstimatedPitStopSeconds(crew) : 2.7;
         const errProb = typeof getPitCrewErrorProb === 'function' ? getPitCrewErrorProb(crew) : 0.05;
         const fatPenalty = Math.max(0, (crew.fatigue ?? 15) - 50) * 0.004;
@@ -2033,7 +2325,7 @@ function tickLiveRace(dtSec) {
       c.gapToLeader = 0;
     } else {
       const lapDiff = Math.max(0, leader.distanceLaps - c.distanceLaps);
-      c.gapToLeader = Number((lapDiff * (leader.currentLapDuration || track.baseLap)).toFixed(2));
+      c.gapToLeader = Number((lapDiff * (leader.currentLapDuration || trackBase)).toFixed(2));
     }
   });
   retired.forEach((c, idx) => {
@@ -2463,23 +2755,43 @@ function applyEndOfSeasonPrizesAndReset() {
 // AGGIORNAMENTO SELETTIVO DOM & LOOP ANIMAZIONE FLUIDO (60 FPS)
 // =========================================================
 function updateTrackDotsDomOnly(track, dots) {
-  if (typeof getCachedTrackPoints !== 'function' || typeof document === 'undefined') return;
-  const pathPoints = getCachedTrackPoints(track.round, track.path);
-  const pitStartX = 82;
-  const pitEndX = 148;
-  const pitY = 144;
+  if (typeof document === 'undefined') return;
+  const trackPath = track.svgPath || track.path;
+  const startOff = Number(track.startOffset ?? 0);
+  const mainPathEl = document.getElementById('live-track-main-path');
+  let totalLen = 0;
+  const useLiveSvgPath = mainPathEl && typeof mainPathEl.getTotalLength === 'function';
+  if (useLiveSvgPath) {
+    try {
+      totalLen = mainPathEl.getTotalLength();
+    } catch (e) {
+      totalLen = 0;
+    }
+  }
+  const pathPoints = (!totalLen && typeof getCachedTrackPoints === 'function')
+    ? getCachedTrackPoints(track.round, trackPath)
+    : [];
+
+  const pitStartX = 190;
+  const pitEndX = 410;
+  const pitY = 368;
 
   dots.forEach(d => {
     const circle = document.getElementById(`track-dot-${d.code}`);
     if (!circle) return;
-    let cx = 115;
+    let cx = 300;
     let cy = pitY;
     if (d.inPit) {
       const pFrac = Math.max(0, Math.min(1, d.pitProgress ?? 0.5));
       cx = pitStartX + (pitEndX - pitStartX) * pFrac;
       cy = pitY;
+    } else if (totalLen > 0) {
+      const prog = (((d.trackProgress + startOff) % 1) + 1) % 1;
+      const pt = mainPathEl.getPointAtLength(prog * totalLen);
+      cx = pt.x;
+      cy = pt.y;
     } else if (pathPoints.length > 0) {
-      const prog = ((d.trackProgress % 1) + 1) % 1;
+      const prog = (((d.trackProgress + startOff) % 1) + 1) % 1;
       const idx = Math.min(pathPoints.length - 1, Math.floor(prog * pathPoints.length));
       cx = pathPoints[idx].x;
       cy = pathPoints[idx].y;
@@ -2488,8 +2800,8 @@ function updateTrackDotsDomOnly(track, dots) {
     circle.setAttribute('cy', cy.toFixed(1));
     const lbl = document.getElementById(`track-label-${d.code}`);
     if (lbl) {
-      lbl.setAttribute('x', (cx + 6).toFixed(1));
-      lbl.setAttribute('y', (cy + 3).toFixed(1));
+      lbl.setAttribute('x', (cx + 11).toFixed(1));
+      lbl.setAttribute('y', (cy + 4).toFixed(1));
     }
   });
 }
@@ -2523,6 +2835,17 @@ function updateLiveSessionDomOnly() {
       pitProgress: p.pitProgress,
       trackProgress: p.trackProgress
     })));
+    activeDrivers.forEach(p => {
+      if (!p.isUser) return;
+      const cardSecEl = document.getElementById(`quali-sectors-${p.driverId}`);
+      if (cardSecEl) {
+        cardSecEl.innerHTML = renderQualiSectorStripHtml(q, p);
+      }
+      const towerSecEl = document.getElementById(`quali-tower-sectors-${p.driverId}`);
+      if (towerSecEl) {
+        towerSecEl.innerHTML = renderQualiTimingMiniSectorsHtml(q, p);
+      }
+    });
     return;
   }
 
@@ -2534,7 +2857,7 @@ function updateLiveSessionDomOnly() {
     updateTrackDotsDomOnly(track, ordered.filter(c => !c.retired).map(c => ({
       code: c.code,
       inPit: c.inPit,
-      pitProgress: c.inPit ? Math.max(0, Math.min(1, 1 - (c.pitTimer / (c.pitDurationBase || 21.5)))) : 0,
+      pitProgress: c.inPit ? Math.max(0, Math.min(1, 1 - (c.pitTimer / (c.pitDurationBase || Number(track.pitLaneLossSec || 21.5))))) : 0,
       trackProgress: c.distanceLaps
     })));
 
@@ -2571,6 +2894,12 @@ function updateLiveSessionDomOnly() {
         if (miniCarEl) {
           const miniGap = c.retired ? 'RIT' : (c.inPit ? 'PIT' : (c.pos === 1 ? 'P1' : `+${Number(c.gapToLeader || 0).toFixed(1)}s`));
           miniCarEl.textContent = `P${c.retired ? 'R' : c.pos} ${c.code} ${miniGap}`;
+        }
+        if (Array.isArray(c.lastSectors) && c.lastSectors.length === 3) {
+          const secEl = document.getElementById(`car-sectors-${c.driverId}`);
+          if (secEl) {
+            secEl.innerHTML = `<span><strong class="text-sky-300">S1</strong> ${c.lastSectors[0].toFixed(2)}s</span><span><strong class="text-amber-300">S2</strong> ${c.lastSectors[1].toFixed(2)}s</span><span><strong class="text-purple-300">S3</strong> ${c.lastSectors[2].toFixed(2)}s</span>`;
+          }
         }
       }
     });
