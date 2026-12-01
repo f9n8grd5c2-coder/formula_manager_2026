@@ -67,17 +67,35 @@ function advanceSingleDay(silent = false) {
   // Controllo completamento sviluppi R&D giocatore
   const remainingUpgrades = [];
   (gameState.pendingUpgrades || []).forEach(upg => {
-    upg.daysLeft = (upg.daysLeft ?? 4) - 1;
+    upg.daysLeft = (upg.daysLeft ?? 18) - 1;
     if (upg.daysLeft <= 0) {
       const tm = getTeam(gameState.userTeamId);
       const tCar = upg.targetCar || 'both';
-      applyGarageUpgradeToTeam(tm, upg.area, upg.gain, tCar);
+      const curStat = getAreaStatForTeamTarget(tm, upg.area, tCar);
+      const baseGain = upg.baseGain ?? upg.gain ?? 0.6;
+      const { gain: effGain } = computeEffectiveUpgradeGain(curStat, baseGain);
+      const corrRisk = upg.corrRisk ?? RND_TIERS[upg.tierKey]?.corrRisk ?? 0.10;
+      const corrFlaw = Math.random() < corrRisk;
+      const deliveredGain = corrFlaw
+        ? Number(Math.max(0.1, effGain * 0.45).toFixed(2))
+        : effGain;
+
+      applyGarageUpgradeToTeam(tm, upg.area, deliveredGain, tCar);
+      gameState.recentUpgradeCompletedDay = gameState.careerDay || 1;
+      gameState.recentUpgradeCompletedRound = gameState.round || 1;
+
       const targetLabel = tCar === 1 ? 'Auto #1' : (tCar === 2 ? 'Auto #2' : 'Entrambe le Auto');
       if (gameState.activeTab !== 'rnd') {
         gameState.unreadUpgradesCount = (gameState.unreadUpgradesCount || 0) + 1;
       }
-      gameState.newsFeed.unshift(`AGGIORNAMENTO PRONTO (${targetLabel}): +${upg.gain} ${upg.area.toUpperCase()} completato in fabbrica!`);
-      if (!silent) showToast(`Aggiornamento ${upg.area.toUpperCase()} (${targetLabel}) completato!`, 'success');
+      if (corrFlaw) {
+        gameState.newsFeed.unshift(`⚠️ CORRELAZIONE IMPERFETTA (${targetLabel}): ${upg.area.toUpperCase()} rende +${deliveredGain} invece di +${effGain}!`);
+        pushMediaQuote('Reparto Tecnico', `Anomalia di correlazione per ${tm.name} su ${upg.area.toUpperCase()} (${targetLabel}): guadagno ridotto a +${deliveredGain}.`);
+        if (!silent) showToast(`⚠️ Sviluppo ${upg.area.toUpperCase()} completato con problema di correlazione (+${deliveredGain})!`, 'info');
+      } else {
+        gameState.newsFeed.unshift(`AGGIORNAMENTO PRONTO (${targetLabel}): +${deliveredGain} ${upg.area.toUpperCase()} completato in fabbrica!`);
+        if (!silent) showToast(`Aggiornamento ${upg.area.toUpperCase()} (${targetLabel}: +${deliveredGain}) completato!`, 'success');
+      }
     } else {
       remainingUpgrades.push(upg);
     }
@@ -94,23 +112,13 @@ function advanceSingleDay(silent = false) {
     }
   });
 
+  const curCareerDay = gameState.careerDay || 1;
   const updateDriverDaily = (d) => {
     d.fatigue = Math.max(0, Math.min(100, (d.fatigue ?? 15) - 4));
-    const boostMult = (d.trainingBoost || 0) > 0 ? 1.65 : 1.0;
     if ((d.trainingBoost || 0) > 0) d.trainingBoost = Math.max(0, d.trainingBoost - 1);
-
-    const cap = d.potential ?? d.ovr;
-    if (d.age <= 25 && d.ovr < cap && d.fatigue < 65) {
-      if (Math.random() < 0.055 * boostMult) {
-        d.ovr = Math.min(cap, d.ovr + 1);
-        d.pace = Math.min(99, d.pace + 1);
-      }
-    } else if (d.age >= 36 && d.ovr > 72) {
-      const slowFactor = (d.trainingBoost || 0) > 0 ? 0.35 : 1.0;
-      if (Math.random() < 0.025 * slowFactor) {
-        d.ovr = Math.max(72, d.ovr - 1);
-        d.pace = Math.max(70, d.pace - 1);
-      }
+    if (d.weeklyFocus && (curCareerDay - (d.weeklyFocusDay || 0)) >= 7) {
+      d.weeklyFocus = null;
+      d.psychShield = false;
     }
   };
   (gameState.drivers || []).forEach(updateDriverDaily);
@@ -211,6 +219,107 @@ function setTrainingTargetDriver(driverId) {
   renderApp();
 }
 
+function applyDriverExactOvrDelta(driver, delta) {
+  if (!driver || !delta) return 0;
+  const oldInt = Math.round(driver.ovr || 80);
+  const maxCap = Math.max(oldInt, driver.potential || oldInt, 99);
+  const currentFloat = typeof driver.ovrFloat === 'number' ? driver.ovrFloat : oldInt;
+  const targetFloat = Number(Math.max(68, Math.min(maxCap, currentFloat + delta)).toFixed(2));
+  driver.ovrFloat = targetFloat;
+  const newInt = Math.max(68, Math.min(maxCap, Math.round(targetFloat)));
+  const intDiff = newInt - oldInt;
+  if (intDiff !== 0) {
+    driver.ovr = newInt;
+    driver.pace = Math.max(66, Math.min(99, (driver.pace ?? oldInt) + intDiff));
+    driver.cons = Math.max(66, Math.min(99, (driver.cons ?? oldInt) + intDiff));
+    driver.tyreMgmt = Math.max(66, Math.min(99, (driver.tyreMgmt ?? oldInt) + intDiff));
+  }
+  return intDiff;
+}
+
+function getActiveWeeklyFocus(driver) {
+  if (!driver || !driver.weeklyFocus) return null;
+  const curDay = gameState?.careerDay || 1;
+  if ((curDay - (driver.weeklyFocusDay || 0)) >= 7) return null;
+  return driver.weeklyFocus;
+}
+
+function getWeeklyFocusDaysLeft(driver) {
+  if (!getActiveWeeklyFocus(driver)) return 0;
+  const curDay = gameState?.careerDay || 1;
+  return Math.max(1, 7 - (curDay - (driver.weeklyFocusDay || 0)));
+}
+
+function hasRecentCarUpgrade() {
+  if (!gameState) return false;
+  const curDay = gameState.careerDay || 1;
+  const curRound = gameState.round || 1;
+  const lastDay = gameState.recentUpgradeCompletedDay || 0;
+  const lastRound = gameState.recentUpgradeCompletedRound || 0;
+  if (lastDay > 0 && (curDay - lastDay) <= 21) return true;
+  if (lastRound > 0 && (curRound - lastRound) <= 1) return true;
+  return false;
+}
+
+function setDriverWeeklyFocus(driverId, focusId) {
+  const team = getUserTeam();
+  const uDrivers = getUserDrivers();
+  const drv = uDrivers.find(d => d.id === driverId) || uDrivers[0];
+  const opt = typeof WEEKLY_FOCUS_OPTIONS !== 'undefined' ? WEEKLY_FOCUS_OPTIONS[focusId] : null;
+  if (!team || !drv || !opt) return;
+
+  if (getActiveWeeklyFocus(drv)) {
+    const daysLeft = getWeeklyFocusDaysLeft(drv);
+    showToast(`${drv.code} ha già un focus settimanale attivo (${daysLeft} gg rimanenti).`, 'info');
+    return;
+  }
+
+  if (opt.cost > 0) {
+    if (!chargeTeamExpense(opt.cost, false, `${opt.label} (${drv.code})`)) return;
+  }
+
+  const moraleNow = getDriverMorale(drv);
+  drv.weeklyFocus = focusId;
+  drv.weeklyFocusDay = gameState.careerDay || 1;
+  drv.psychShield = (focusId === 'psych');
+
+  if (focusId === 'physical') {
+    const effMult = moraleNow < 40 ? 0.90 : 1.0;
+    const xpAmt = Math.round(18 * effMult);
+    awardDriverTrainingXp(drv, 'cons', xpAmt);
+    drv.fatigue = Math.min(100, Math.max(0, (drv.fatigue ?? 15) + opt.fatigueDelta));
+    drv.trainingBoost = (drv.trainingBoost || 0) + 3;
+    const malusNote = moraleNow < 40 ? ' (efficacia -10% per morale basso)' : '';
+    pushMediaQuote('Focus Settimanale', `${drv.name} imposta il focus su Allenamento Fisico & Riflessi${malusNote}.`);
+    showToast(`🏋️ ${drv.code}: Focus Fisico attivo (+${xpAmt}% XP Costanza${malusNote})!`, 'success');
+  } else if (focusId === 'simulator') {
+    drv.fatigue = Math.min(100, Math.max(0, (drv.fatigue ?? 15) + opt.fatigueDelta));
+    if (hasRecentCarUpgrade()) {
+      const cap = Math.max(drv.ovr, drv.potential || drv.ovr);
+      if ((drv.ovrFloat ?? drv.ovr) < cap) {
+        applyDriverExactOvrDelta(drv, 0.15);
+      }
+      awardDriverTrainingXp(drv, 'pace', 14);
+      adjustDriverMood(drv.id, 3, 'Sessione simulatore con nuovi sviluppi in fabbrica');
+      pushMediaQuote('Focus Settimanale', `${drv.name} testa gli ultimi aggiornamenti al simulatore: +0.15 crescita tecnica e +3% morale.`);
+      showToast(`🎮 ${drv.code}: Simulatore (+0.15 crescita tecnica, +3% morale, +10% fatica)!`, 'success');
+    } else {
+      pushMediaQuote('Focus Settimanale', `${drv.name} svolge una sessione al simulatore senza nuovi componenti recenti (+10% fatica).`);
+      showToast(`🎮 ${drv.code}: Simulatore completato (nessun upgrade recente: nessun bonus tecnico/morale).`, 'info');
+    }
+  } else if (focusId === 'psych') {
+    drv.fatigue = Math.min(100, Math.max(0, (drv.fatigue ?? 15) + opt.fatigueDelta));
+    const prevMorale = getDriverMorale(drv);
+    const nextMorale = setDriverMorale(drv, prevMorale + 10);
+    gameState.newsFeed.unshift(`MORALE ${drv.code} (+${nextMorale - prevMorale} -> ${nextMorale}%): Supporto Psicologico & Media Shield attivo (7 gg).`);
+    pushMediaQuote('Focus Settimanale', `${team.name} attiva Supporto Psicologico e Media Shield per ${drv.name}: +10% morale immediato.`);
+    showToast(`🧠 ${drv.code}: +10% Morale (${nextMorale}%) e Media Shield attivo per 7 giorni!`, 'success');
+  }
+
+  saveGame();
+  renderApp();
+}
+
 function getDriverTrainingStatCap(driver, focus) {
   if (!driver) return 99;
   const curVal = driver[focus] ?? driver.ovr ?? 80;
@@ -218,10 +327,11 @@ function getDriverTrainingStatCap(driver, focus) {
 }
 
 function getDriverTrainingXpGain(driver) {
-  if (!driver) return 25;
+  if (!driver) return 24;
   const age = driver.age || 26;
-  const base = age <= 24 ? 36 : (age <= 31 ? 28 : (age <= 36 ? 22 : 18));
-  const moodBonus = (driver.mood ?? 65) >= 72 ? 5 : ((driver.mood ?? 65) < 45 ? -5 : 0);
+  const base = age <= 23 ? 34 : (age <= 30 ? 26 : (age <= 35 ? 20 : 16));
+  const moraleVal = getDriverMorale(driver);
+  const moodBonus = moraleVal >= 70 ? 5 : (moraleVal < 45 ? -5 : 0);
   const fatiguePen = (driver.fatigue ?? 15) >= 70 ? -8 : 0;
   return Math.max(12, base + moodBonus + fatiguePen);
 }
@@ -246,9 +356,10 @@ function awardDriverTrainingXp(driver, focus, xpGain) {
   driver.trainingXp[focus] = xp;
 
   if (leveledUp > 0) {
-    const avgAttr = Math.round(((driver.pace ?? driver.ovr) + (driver.cons ?? driver.ovr) + (driver.tyreMgmt ?? driver.ovr)) / 3);
+    const avgAttr = Number((((driver.pace ?? driver.ovr) + (driver.cons ?? driver.ovr) + (driver.tyreMgmt ?? driver.ovr)) / 3).toFixed(2));
     const potCap = Math.max(driver.ovr, driver.potential || driver.ovr);
-    driver.ovr = Math.min(potCap, Math.max(driver.ovr, avgAttr));
+    driver.ovrFloat = Math.min(potCap, Math.max(driver.ovrFloat ?? driver.ovr, avgAttr));
+    driver.ovr = Math.min(potCap, Math.max(driver.ovr, Math.round(driver.ovrFloat)));
   }
   return { xpGain, leveledUp, atCap: false };
 }
@@ -713,39 +824,117 @@ function buildNewGaragePart(slot) {
   renderApp();
 }
 
-function getRndTargetQuote(tierKey, targetCar = 'both') {
+function computeEffectiveUpgradeGain(currentStatVal, baseGain) {
+  const val = Number(currentStatVal ?? 80);
+  const raw = Number(baseGain ?? 0.6);
+  let mult = 1.0;
+  if (val >= 92) mult = 0.35;
+  else if (val >= 85) mult = 0.65;
+  return {
+    gain: Number(Math.max(0.05, raw * mult).toFixed(2)),
+    mult
+  };
+}
+
+function getAreaStatForTeamTarget(team, area, targetCar = 'both') {
+  if (!team) return 80;
+  const normalized = (targetCar === 1 || targetCar === '1') ? 1 : ((targetCar === 2 || targetCar === '2') ? 2 : 'both');
+  if ((normalized === 1 || normalized === 2) && typeof getCarSpecificTeamStats === 'function') {
+    const specs = getCarSpecificTeamStats(team.id, normalized);
+    return Number(specs?.[area] ?? team[area] ?? 80);
+  }
+  return Number(team[area] ?? 80);
+}
+
+function isNextSeasonResearchUnlocked() {
+  if (!gameState) return false;
+  if (gameState.offSeasonMarket?.active) return true;
+  const curMonth = Number((gameState.currentDate || '2026-02-23').slice(5, 7));
+  return curMonth >= 6;
+}
+
+function investNextSeasonResearch(amount) {
+  const team = getUserTeam();
+  if (!team || !gameState) return;
+  if (!isNextSeasonResearchUnlocked()) {
+    showToast('La Ricerca & Sviluppo Prossima Stagione si sblocca da Giugno!', 'info');
+    return;
+  }
+  const investAmt = Number(amount);
+  if (investAmt !== 5 && investAmt !== 10) return;
+  if (!chargeTeamExpense(investAmt, true, `R&D Prossima Stagione (+€${investAmt.toFixed(0)}M)`)) return;
+
+  gameState.nextSeasonResearchInvested = Number(((gameState.nextSeasonResearchInvested || 0) + investAmt).toFixed(1));
+  pushMediaQuote('Sviluppo Futuro', `${team.name} investe €${investAmt.toFixed(1)}M nella monoposto ${gameState.season + 1} (totale €${gameState.nextSeasonResearchInvested.toFixed(1)}M).`);
+  showToast(`🔬 Investiti €${investAmt.toFixed(1)}M nella monoposto ${gameState.season + 1}!`, 'success');
+  saveGame();
+  renderApp();
+}
+
+function getRndTargetQuote(tierKey, targetCar = 'both', area = 'aero') {
   const tier = RND_TIERS[tierKey] || RND_TIERS.minor;
+  const tm = getUserTeam();
   const normalizedTarget = (targetCar === 1 || targetCar === '1') ? 1 : ((targetCar === 2 || targetCar === '2') ? 2 : 'both');
+  const curStat = getAreaStatForTeamTarget(tm, area, normalizedTarget);
+  const { gain: effGain, mult } = computeEffectiveUpgradeGain(curStat, tier.gain);
   if (normalizedTarget === 1 || normalizedTarget === 2) {
     return {
       targetCar: normalizedTarget,
       cost: Number((tier.cost * 0.65).toFixed(1)),
-      days: Math.max(2, tier.days - 1),
-      gain: tier.gain
+      days: Math.max(8, tier.days - 3),
+      baseGain: tier.gain,
+      gain: effGain,
+      diminishMult: mult,
+      corrRisk: tier.corrRisk ?? 0.10
     };
   }
   return {
     targetCar: 'both',
     cost: tier.cost,
     days: tier.days,
-    gain: tier.gain
+    baseGain: tier.gain,
+    gain: effGain,
+    diminishMult: mult,
+    corrRisk: tier.corrRisk ?? 0.10
   };
 }
 
 function requestUpgradeConfirm(area, tierKey, targetCar = 'both') {
   const tier = RND_TIERS[tierKey];
-  if (!tier) return;
+  const tm = getUserTeam();
+  if (!tier || !tm) return;
+
+  const activeProjects = gameState.pendingUpgrades || [];
+  if (activeProjects.length >= 2) {
+    showToast('Fabbrica al completo: massimo 2 progetti di sviluppo attivi contemporaneamente!', 'danger');
+    return;
+  }
+  if (tierKey === 'major') {
+    if (activeProjects.some(u => u.tierKey === 'major')) {
+      showToast('Puoi avere massimo 1 Aggiornamento Maggiore in lavorazione alla volta!', 'danger');
+      return;
+    }
+    if ((tm.majorUpgradesUsed || 0) >= (tier.maxPerSeason || 2)) {
+      showToast(`Limite stagionale raggiunto: massimo ${tier.maxPerSeason || 2} Aggiornamenti Maggiori a stagione!`, 'danger');
+      return;
+    }
+  }
+
   const labels = { aero: 'Aerodinamica', pu: 'Power Unit', chassis: 'Telaio' };
-  const quote = getRndTargetQuote(tierKey, targetCar);
+  const quote = getRndTargetQuote(tierKey, targetCar, area);
   gameState.pendingUpgradeConfirm = {
     area,
     areaLabel: labels[area] || area.toUpperCase(),
     tierKey,
     tierLabel: tier.label,
+    partHint: tier.partHint || '',
     targetCar: quote.targetCar,
     cost: quote.cost,
     days: quote.days,
-    gain: quote.gain
+    baseGain: quote.baseGain,
+    gain: quote.gain,
+    diminishMult: quote.diminishMult,
+    corrRisk: quote.corrRisk
   };
   renderApp();
 }
@@ -753,10 +942,14 @@ function requestUpgradeConfirm(area, tierKey, targetCar = 'both') {
 function setPendingUpgradeTargetCar(targetCar) {
   const pending = gameState.pendingUpgradeConfirm;
   if (!pending) return;
-  const quote = getRndTargetQuote(pending.tierKey, targetCar);
+  const quote = getRndTargetQuote(pending.tierKey, targetCar, pending.area);
   pending.targetCar = quote.targetCar;
   pending.cost = quote.cost;
   pending.days = quote.days;
+  pending.baseGain = quote.baseGain;
+  pending.gain = quote.gain;
+  pending.diminishMult = quote.diminishMult;
+  pending.corrRisk = quote.corrRisk;
   renderApp();
 }
 
@@ -767,7 +960,31 @@ function cancelUpgradeConfirm() {
 
 function confirmAndBuyUpgrade() {
   const pending = gameState.pendingUpgradeConfirm;
-  if (!pending) return;
+  const tm = getUserTeam();
+  if (!pending || !tm) return;
+
+  gameState.pendingUpgrades = gameState.pendingUpgrades || [];
+  if (gameState.pendingUpgrades.length >= 2) {
+    showToast('Fabbrica al completo (max 2 progetti contemporanei).', 'danger');
+    gameState.pendingUpgradeConfirm = null;
+    renderApp();
+    return;
+  }
+  if (pending.tierKey === 'major') {
+    if (gameState.pendingUpgrades.some(u => u.tierKey === 'major')) {
+      showToast('Hai già 1 Aggiornamento Maggiore in corso!', 'danger');
+      gameState.pendingUpgradeConfirm = null;
+      renderApp();
+      return;
+    }
+    if ((tm.majorUpgradesUsed || 0) >= 2) {
+      showToast('Limite di 2 Aggiornamenti Maggiori stagionali già raggiunto!', 'danger');
+      gameState.pendingUpgradeConfirm = null;
+      renderApp();
+      return;
+    }
+  }
+
   const tCar = pending.targetCar || 'both';
   const targetLabel = tCar === 1 ? 'Auto #1' : (tCar === 2 ? 'Auto #2' : 'Entrambe le Auto');
   if (!chargeTeamExpense(pending.cost, true, `Sviluppo ${pending.areaLabel} (${pending.tierLabel} · ${targetLabel})`)) {
@@ -775,18 +992,24 @@ function confirmAndBuyUpgrade() {
     renderApp();
     return;
   }
-  gameState.pendingUpgrades = gameState.pendingUpgrades || [];
+  if (pending.tierKey === 'major') {
+    tm.majorUpgradesUsed = (tm.majorUpgradesUsed || 0) + 1;
+  }
   gameState.pendingUpgrades.push({
     id: `upg_${Date.now()}`,
     area: pending.area,
+    tierKey: pending.tierKey,
+    tierLabel: pending.tierLabel,
     targetCar: tCar,
+    baseGain: pending.baseGain ?? pending.gain,
     gain: pending.gain,
+    corrRisk: pending.corrRisk ?? 0.10,
     daysLeft: pending.days,
     totalDays: pending.days,
     cost: pending.cost
   });
   gameState.pendingUpgradeConfirm = null;
-  showToast(`Avviato sviluppo ${pending.areaLabel} per ${targetLabel} (${pending.days} gg, -€${pending.cost.toFixed(1)}M)!`, 'success');
+  showToast(`Avviato ${pending.tierLabel} (${pending.areaLabel}) per ${targetLabel} (${pending.days} gg, -€${pending.cost.toFixed(1)}M)!`, 'success');
   saveGame();
   renderApp();
 }
@@ -795,7 +1018,11 @@ function cancelPendingUpgradeWithRefund(upgId) {
   const idx = (gameState.pendingUpgrades || []).findIndex(u => u.id === upgId);
   if (idx === -1) return;
   const [removed] = gameState.pendingUpgrades.splice(idx, 1);
-  const refundAmount = Number(((removed.cost || 4.5) * 0.8).toFixed(1));
+  if (removed.tierKey === 'major') {
+    const tm = getUserTeam();
+    if (tm) tm.majorUpgradesUsed = Math.max(0, (tm.majorUpgradesUsed || 1) - 1);
+  }
+  const refundAmount = Number(((removed.cost || 1.8) * 0.8).toFixed(1));
   refundTeamExpense(refundAmount, true, `Annullato sviluppo ${removed.area.toUpperCase()}`);
   showToast(`Sviluppo annullato: rimborsati €${refundAmount.toFixed(1)}M (cassa e Cap).`, 'info');
   saveGame();
@@ -1235,16 +1462,23 @@ function processAiDailyUpdates() {
   if (!gameState || !gameState.teams) return;
   ensureMarketAndAiDefaults();
 
-  // 1. Avanzamento sviluppi R&D in corso per le scuderie IA
+  // 1. Avanzamento sviluppi R&D in corso per le scuderie IA (con rendimenti decrescenti + rischio correlazione)
   const stillPending = [];
   (gameState.aiPendingUpgrades || []).forEach(upg => {
-    upg.daysLeft = (upg.daysLeft ?? 5) - 1;
+    upg.daysLeft = (upg.daysLeft ?? 18) - 1;
     if (upg.daysLeft <= 0) {
       const tm = getTeam(upg.teamId);
       if (tm && tm.id !== gameState.userTeamId) {
-        applyGarageUpgradeToTeam(tm, upg.area, upg.gain);
+        const curStat = Number(tm[upg.area] ?? 80);
+        const { gain: effGain } = computeEffectiveUpgradeGain(curStat, upg.baseGain ?? upg.gain ?? 0.6);
+        const corrFlaw = Math.random() < (upg.corrRisk ?? 0.12);
+        const deliveredGain = corrFlaw
+          ? Number(Math.max(0.1, effGain * 0.45).toFixed(2))
+          : effGain;
+        applyGarageUpgradeToTeam(tm, upg.area, deliveredGain);
         if (upg.tierKey !== 'minor') {
-          pushMediaQuote('Reparto Tecnico', `${tm.name} porta in pista un pacchetto ${upg.tierLabel} (${upg.area.toUpperCase()}).`);
+          const flawMsg = corrFlaw ? ' (resa ridotta da correlazione imperfetta)' : '';
+          pushMediaQuote('Reparto Tecnico', `${tm.name} porta in pista un pacchetto ${upg.tierLabel} (${upg.area.toUpperCase()} +${deliveredGain})${flawMsg}.`);
         }
       }
     } else {
@@ -1253,30 +1487,37 @@ function processAiDailyUpdates() {
   });
   gameState.aiPendingUpgrades = stillPending;
 
-  // 2. Ogni 5 giorni le scuderie IA valutano nuovi investimenti R&D nel rispetto del Budget Cap
+  // 2. Ogni 5 giorni le scuderie IA valutano nuovi investimenti R&D con stesse regole utente:
+  // max 2 slot attivi (max 1 major attivo, max 2 major/stagione), cadenza 3-4 pacchetti top team / 1-2 team minori
   if ((gameState.careerDay || 1) % 5 === 0) {
     const capLimit = getBudgetCapLimit();
     const aiTeams = gameState.teams.filter(t => t.id !== gameState.userTeamId);
     const maxCarAvg = Math.max(...gameState.teams.map(t => (t.aero + t.pu + t.chassis) / 3));
 
     aiTeams.forEach(tm => {
-      const alreadyBuilding = gameState.aiPendingUpgrades.some(u => u.teamId === tm.id);
-      if (alreadyBuilding) return;
+      const teamPending = gameState.aiPendingUpgrades.filter(u => u.teamId === tm.id);
+      if (teamPending.length >= 2) return;
+
+      const annualPkgLimit = tm.prestige >= 88 ? 4 : (tm.prestige >= 76 ? 3 : 2);
+      if ((tm.aiTotalUpgradesSeason || 0) >= annualPkgLimit) return;
 
       const capRem = Number((capLimit - (tm.capSpent || 0)).toFixed(1));
-      const cashReserve = 16.0;
+      const cashReserve = 18.0;
       const spendableCash = Number((tm.budget - cashReserve).toFixed(1));
       if (spendableCash < RND_TIERS.minor.cost || capRem < RND_TIERS.minor.cost) return;
 
       const carAvg = (tm.aero + tm.pu + tm.chassis) / 3;
       const behindLeader = Math.max(0, maxCarAvg - carAvg);
-      const ambitionProb = Math.min(0.45, 0.16 + (tm.prestige / 500) + behindLeader * 0.015);
+      const ambitionProb = Math.min(0.32, 0.08 + (tm.prestige / 750) + behindLeader * 0.01);
       if (Math.random() > ambitionProb) return;
 
+      const hasActiveMajor = teamPending.some(u => u.tierKey === 'major');
+      const canMajor = !hasActiveMajor && (tm.majorUpgradesUsed || 0) < 2 && spendableCash >= RND_TIERS.major.cost && capRem >= RND_TIERS.major.cost;
+
       let chosenTier = RND_TIERS.minor;
-      if (spendableCash >= RND_TIERS.major.cost && capRem >= RND_TIERS.major.cost && (tm.prestige >= 84 || Math.random() < 0.35)) {
+      if (canMajor && ((tm.prestige >= 86 && Math.random() < 0.45) || Math.random() < 0.20)) {
         chosenTier = RND_TIERS.major;
-      } else if (spendableCash >= RND_TIERS.standard.cost && capRem >= RND_TIERS.standard.cost && Math.random() < 0.65) {
+      } else if (spendableCash >= RND_TIERS.standard.cost && capRem >= RND_TIERS.standard.cost && Math.random() < 0.58) {
         chosenTier = RND_TIERS.standard;
       }
 
@@ -1286,16 +1527,24 @@ function processAiDailyUpdates() {
         { k: 'chassis', v: tm.chassis }
       ].sort((a, b) => a.v - b.v);
       const chosenArea = Math.random() < 0.72 ? areas[0].k : areas[Math.floor(Math.random() * areas.length)].k;
+      const { gain: previewGain } = computeEffectiveUpgradeGain(tm[chosenArea], chosenTier.gain);
 
       tm.budget = Number((tm.budget - chosenTier.cost).toFixed(1));
       tm.capSpent = Number(((tm.capSpent || 0) + chosenTier.cost).toFixed(1));
+      tm.aiTotalUpgradesSeason = (tm.aiTotalUpgradesSeason || 0) + 1;
+      if (chosenTier.id === 'major') {
+        tm.majorUpgradesUsed = (tm.majorUpgradesUsed || 0) + 1;
+      }
+
       gameState.aiPendingUpgrades.push({
         id: `ai_upg_${tm.id}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         teamId: tm.id,
         area: chosenArea,
         tierKey: chosenTier.id,
         tierLabel: chosenTier.label,
-        gain: chosenTier.gain,
+        baseGain: chosenTier.gain,
+        gain: previewGain,
+        corrRisk: chosenTier.corrRisk ?? 0.12,
         daysLeft: chosenTier.days
       });
     });
@@ -1651,6 +1900,9 @@ function processOffSeasonAiMarket(options = {}) {
 function processOffSeasonRegulations(sortedTeamsLastSeason) {
   if (!gameState) return;
   const isMajorRegChange = ((gameState.season + 1) % 3 === 0); // Cambio regolamentare più deciso ogni 3 anni (es. 2028, 2031)
+  const userNextSeasonInv = Number(gameState.nextSeasonResearchInvested || 0);
+  const resetMitigation = Math.min(0.16, (userNextSeasonInv / 5) * 0.038);
+  const userResearchBoost = Math.min(2.4, (userNextSeasonInv / 5) * 0.40);
 
   sortedTeamsLastSeason.forEach((sortedTm, rankIdx) => {
     const tm = getTeam(sortedTm.id);
@@ -1659,8 +1911,11 @@ function processOffSeasonRegulations(sortedTeamsLastSeason) {
     // Aggiorna obiettivo scuderia in base al piazzamento reale dell'ultima stagione
     tm.objective = Math.max(1, Math.min(10, rankIdx + 1));
 
-    // Lieve convergenza regolamentare per evitare che tutte le auto arrivino a 99/99/99
-    const resetFactor = isMajorRegChange ? 0.32 : 0.18;
+    // Convergenza regolamentare: per il giocatore viene attenuata dagli investimenti Ricerca Prossima Stagione
+    const baseReset = isMajorRegChange ? 0.32 : 0.18;
+    const resetFactor = tm.id === gameState.userTeamId
+      ? Math.max(0.05, baseReset - resetMitigation)
+      : baseReset;
     const baseline = 79.0;
 
     ['aero', 'pu', 'chassis'].forEach(stat => {
@@ -1672,14 +1927,15 @@ function processOffSeasonRegulations(sortedTeamsLastSeason) {
         const winterRoll = 0.6 + (tm.prestige / 100) * 1.4 + (Math.random() * 1.8 - 0.5);
         nextVal += winterRoll;
       } else {
-        // Anche la monoposto utente beneficia di una piccola messa a punto invernale di base
-        nextVal += 0.9;
+        nextVal += 0.9 + userResearchBoost;
       }
 
       tm[stat] = Number(Math.max(72, Math.min(97, nextVal)).toFixed(1));
     });
 
-    // Riallinea i componenti in garage ai nuovi valori regolamentari della stagione e azzera usura/quote PU e Cambio
+    // Azzeramento contatori sviluppo e riallineamento garage per nuova stagione
+    tm.majorUpgradesUsed = 0;
+    tm.aiTotalUpgradesSeason = 0;
     tm.carComponentPools = createDefaultCarComponentPools();
     if (tm.pitCrew) {
       tm.pitCrew.fatigue = 10;
@@ -1699,6 +1955,13 @@ function processOffSeasonRegulations(sortedTeamsLastSeason) {
     }
   });
 
+  if (userNextSeasonInv > 0) {
+    pushMediaQuote('Sviluppo Futuro', `I €${userNextSeasonInv.toFixed(1)}M investiti nella R&D futura proteggono il progetto ${gameState.season + 1} (+${userResearchBoost.toFixed(1)} base, -${Math.round(resetMitigation * 100)}% perdita regolamentare).`);
+  }
+
+  gameState.nextSeasonResearchInvested = 0.0;
+  gameState.recentUpgradeCompletedDay = 0;
+  gameState.recentUpgradeCompletedRound = 0;
   gameState.filmingDaysUsed = 0;
   gameState.windTunnelAtr = { period: 1, used: 0, limit: 3 };
   gameState.simPrepRound = null;

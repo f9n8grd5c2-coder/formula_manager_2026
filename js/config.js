@@ -382,9 +382,74 @@ const TYRE_COMPOUNDS = {
 };
 
 const RND_TIERS = {
-  minor: { id: 'minor', label: 'Minore', cost: 4.5, days: 4, gain: 1.4, desc: 'Aggiornamento rapido (4 gg)' },
-  standard: { id: 'standard', label: 'Standard', cost: 9.0, days: 8, gain: 2.8, desc: 'Pacchetto bilanciato (8 gg)' },
-  major: { id: 'major', label: 'Evoluzione', cost: 15.5, days: 13, gain: 4.6, desc: 'Grande sviluppo (13 gg)' }
+  minor: {
+    id: 'minor',
+    label: 'Piccolo Affinamento',
+    partHint: 'Ala / Freni',
+    cost: 1.8,
+    days: 18,
+    gain: 0.6,
+    corrRisk: 0.10,
+    maxPerSeason: null,
+    desc: 'Ala/Freni (€1.8M · 18 gg · Rischio corr. 10%)'
+  },
+  standard: {
+    id: 'standard',
+    label: 'Pacchetto Medio',
+    partHint: 'Fondo / Pance',
+    cost: 5.5,
+    days: 35,
+    gain: 1.8,
+    corrRisk: 0.18,
+    maxPerSeason: null,
+    desc: 'Fondo/Pance (€5.5M · 35 gg · Rischio corr. 18%)'
+  },
+  major: {
+    id: 'major',
+    label: 'Aggiornamento Maggiore',
+    partHint: 'Telaio / Sospensioni',
+    cost: 11.5,
+    days: 55,
+    gain: 3.5,
+    corrRisk: 0.25,
+    maxPerSeason: 2,
+    desc: 'Telaio/Sospensioni (€11.5M · 55 gg · Rischio corr. 25% · Max 2/stag.)'
+  }
+};
+
+const NEXT_SEASON_RND_OPTIONS = [
+  { id: 'ns_5', amount: 5.0, label: 'Ricerca Base Prossimo Anno', resetMitigation: 0.04, statBoost: 0.4 },
+  { id: 'ns_10', amount: 10.0, label: 'Programma Avanzato Prossimo Anno', resetMitigation: 0.08, statBoost: 0.85 }
+];
+
+const WEEKLY_FOCUS_OPTIONS = {
+  physical: {
+    id: 'physical',
+    label: 'Allenamento Fisico & Riflessi',
+    shortLabel: 'Fisico & Riflessi',
+    icon: '🏋️',
+    cost: 0,
+    fatigueDelta: 4,
+    desc: 'Migliora costanza e frena il calo dei veterani (-10% efficacia se morale < 40).'
+  },
+  simulator: {
+    id: 'simulator',
+    label: 'Sessione Simulatore',
+    shortLabel: 'Simulatore',
+    icon: '🎮',
+    cost: 0,
+    fatigueDelta: 10,
+    desc: '+0.15 crescita tecnica e +3% morale se l\'auto ha ricevuto sviluppi recenti (+10% fatica).'
+  },
+  psych: {
+    id: 'psych',
+    label: 'Supporto Psicologico & Media Shield',
+    shortLabel: 'Supporto Psicologico',
+    icon: '🧠',
+    cost: 0.4,
+    fatigueDelta: -4,
+    desc: 'Costo €0.4M: recupero +10% morale immediato e scudo anti-crollo post-gara.'
+  }
 };
 
 const ACADEMY_ROOKIES_POOL = [

@@ -206,11 +206,83 @@ function getEstimatedStints(track, rules) {
 
 function getMoodMeta(moodValue) {
   const val = Math.max(0, Math.min(100, Number(moodValue ?? 65)));
-  if (val >= 82) return { label: 'Euforico', emoji: '🔥', color: 'text-emerald-400', bg: 'bg-emerald-950/50 border-emerald-500/40', paceDelta: -0.35, degMult: 0.90 };
-  if (val >= 62) return { label: 'Motivato', emoji: '😄', color: 'text-sky-300', bg: 'bg-sky-950/40 border-sky-500/35', paceDelta: -0.15, degMult: 0.96 };
-  if (val >= 42) return { label: 'Neutro', emoji: '😐', color: 'text-slate-300', bg: 'bg-slate-800/70 border-slate-600/40', paceDelta: 0.0, degMult: 1.0 };
-  if (val >= 22) return { label: 'Teso', emoji: '😟', color: 'text-amber-300', bg: 'bg-amber-950/50 border-amber-500/40', paceDelta: 0.22, degMult: 1.07 };
-  return { label: 'Frustrato', emoji: '😡', color: 'text-red-400', bg: 'bg-red-950/60 border-red-500/45', paceDelta: 0.45, degMult: 1.15 };
+  if (val >= 85) {
+    return {
+      label: 'Inarrestabile',
+      emoji: '🔥',
+      color: 'text-emerald-400',
+      barColor: 'bg-emerald-400',
+      bg: 'bg-emerald-950/50 border-emerald-500/40',
+      perfBonus: 1.5,
+      errorRiskAdd: 0.0,
+      paceDelta: -0.68,
+      degMult: 0.92
+    };
+  }
+  if (val >= 70) {
+    return {
+      label: 'In fiducia',
+      emoji: '😄',
+      color: 'text-sky-300',
+      barColor: 'bg-sky-400',
+      bg: 'bg-sky-950/40 border-sky-500/35',
+      perfBonus: 0.7,
+      errorRiskAdd: 0.0,
+      paceDelta: -0.32,
+      degMult: 0.96
+    };
+  }
+  if (val >= 45) {
+    return {
+      label: 'Stabile',
+      emoji: '😐',
+      color: 'text-slate-300',
+      barColor: 'bg-slate-400',
+      bg: 'bg-slate-800/70 border-slate-600/40',
+      perfBonus: 0.0,
+      errorRiskAdd: 0.0,
+      paceDelta: 0.0,
+      degMult: 1.0
+    };
+  }
+  if (val >= 30) {
+    return {
+      label: 'Sotto pressione',
+      emoji: '😟',
+      color: 'text-amber-300',
+      barColor: 'bg-amber-400',
+      bg: 'bg-amber-950/50 border-amber-500/40',
+      perfBonus: -0.8,
+      errorRiskAdd: 0.15,
+      paceDelta: 0.36,
+      degMult: 1.06
+    };
+  }
+  return {
+    label: 'In crisi',
+    emoji: '😡',
+    color: 'text-red-400',
+    barColor: 'bg-red-500',
+    bg: 'bg-red-950/60 border-red-500/45',
+    perfBonus: -1.8,
+    errorRiskAdd: 0.30,
+    paceDelta: 0.82,
+    degMult: 1.12
+  };
+}
+
+function getDriverMorale(driver) {
+  if (!driver) return 65;
+  const val = driver.morale ?? driver.mood ?? 65;
+  return Math.max(0, Math.min(100, Number(val)));
+}
+
+function setDriverMorale(driver, val) {
+  if (!driver) return 65;
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(val ?? 65))));
+  driver.morale = clamped;
+  driver.mood = clamped;
+  return clamped;
 }
 
 function getRivalryKey(idA, idB) {
@@ -255,13 +327,16 @@ function adjustDriverMood(driverId, delta, reasonText = '') {
   if (!gameState) return;
   const driver = gameState.drivers.find(d => d.id === driverId);
   if (!driver) return;
-  const prev = driver.mood ?? 65;
-  const next = Math.max(0, Math.min(100, Math.round(prev + delta)));
-  driver.mood = next;
+  const prev = getDriverMorale(driver);
+  let effectiveDelta = Number(delta || 0);
+  if (effectiveDelta < 0 && driver.psychShield) {
+    effectiveDelta = Math.round(effectiveDelta * 0.35);
+  }
+  const next = setDriverMorale(driver, prev + effectiveDelta);
   const diff = next - prev;
   if (driver.teamId === gameState.userTeamId && Math.abs(diff) >= 2 && reasonText) {
     const sign = diff > 0 ? `+${diff}` : `${diff}`;
-    gameState.newsFeed.unshift(`UMORE ${driver.code} (${sign} -> ${next}/100): ${reasonText}`);
+    gameState.newsFeed.unshift(`MORALE ${driver.code} (${sign} -> ${next}%): ${reasonText}`);
   }
 }
 
@@ -420,11 +495,9 @@ function generatePostSessionPress(sessionType, payload = {}) {
     if (bestPos <= 3) {
       gameState.paddockPressure = Math.max(20, (gameState.paddockPressure || 65) - 8);
       pushMediaQuote('Stampa Qualifiche', `Grande sabato per ${userTeam.name} a ${track.name}: miglior auto in P${bestPos}!`);
-      uDrivers.forEach(d => adjustDriverMood(d.id, 3, 'Ottima qualifica'));
     } else if (bestPos > userTeam.objective * 2 + 4) {
       gameState.paddockPressure = Math.min(100, (gameState.paddockPressure || 65) + 10);
       pushMediaQuote('Stampa Qualifiche', `Qualifiche in salita per ${userTeam.name} (P${bestPos}): la stampa chiede risposte.`);
-      uDrivers.forEach(d => adjustDriverMood(d.id, -3, 'Qualifica sotto le attese'));
     }
   }
 
@@ -731,9 +804,14 @@ function ensureMarketAndAiDefaults() {
   }
   if (typeof gameState.simPrepRound === 'undefined') gameState.simPrepRound = null;
   if (typeof gameState.lastMediaDayRound === 'undefined') gameState.lastMediaDayRound = null;
+  if (typeof gameState.nextSeasonResearchInvested !== 'number') gameState.nextSeasonResearchInvested = 0.0;
+  if (typeof gameState.recentUpgradeCompletedDay !== 'number') gameState.recentUpgradeCompletedDay = 0;
+  if (typeof gameState.recentUpgradeCompletedRound !== 'number') gameState.recentUpgradeCompletedRound = 0;
 
   (gameState.teams || []).forEach(t => {
     if (typeof t.capSpent !== 'number') t.capSpent = 0.0;
+    if (typeof t.majorUpgradesUsed !== 'number') t.majorUpgradesUsed = 0;
+    if (typeof t.aiTotalUpgradesSeason !== 'number') t.aiTotalUpgradesSeason = 0;
     if (!t.hierarchy) t.hierarchy = 'equal';
     if (!t.carComponentPools || !t.carComponentPools[1] || !t.carComponentPools[2]) {
       t.carComponentPools = createDefaultCarComponentPools();
@@ -747,23 +825,33 @@ function ensureMarketAndAiDefaults() {
     });
   });
 
+  const initDriverDefaults = (d) => {
+    if (!d.trainingXp) d.trainingXp = createDefaultTrainingXp();
+    if (typeof d.staminaShield !== 'number') d.staminaShield = 0;
+    if (typeof d.fastestLaps !== 'number') d.fastestLaps = 0;
+    const baseMorale = d.morale ?? d.mood ?? 65;
+    setDriverMorale(d, baseMorale);
+    if (!Array.isArray(d.formStreak)) d.formStreak = [];
+    if (typeof d.lowMoraleStreak !== 'number') d.lowMoraleStreak = 0;
+    if (typeof d.ovrFloat !== 'number') d.ovrFloat = Number(d.ovr || 80);
+    if (typeof d.weeklyFocus === 'undefined') d.weeklyFocus = null;
+    if (typeof d.weeklyFocusDay !== 'number') d.weeklyFocusDay = 0;
+    if (typeof d.psychShield !== 'boolean') d.psychShield = false;
+  };
+
   // Deduplica eventuali piloti con lo stesso ID in drivers/freeAgents
   const seenIds = new Set();
   gameState.drivers = (gameState.drivers || []).filter(d => {
     if (!d || !d.teamId || seenIds.has(d.id)) return false;
     seenIds.add(d.id);
-    if (!d.trainingXp) d.trainingXp = createDefaultTrainingXp();
-    if (typeof d.staminaShield !== 'number') d.staminaShield = 0;
-    if (typeof d.fastestLaps !== 'number') d.fastestLaps = 0;
+    initDriverDefaults(d);
     return true;
   });
   gameState.freeAgents = (gameState.freeAgents || []).filter(fa => {
     if (!fa || seenIds.has(fa.id)) return false;
     seenIds.add(fa.id);
     fa.teamId = null;
-    if (!fa.trainingXp) fa.trainingXp = createDefaultTrainingXp();
-    if (typeof fa.staminaShield !== 'number') fa.staminaShield = 0;
-    if (typeof fa.fastestLaps !== 'number') fa.fastestLaps = 0;
+    initDriverDefaults(fa);
     return true;
   });
 }
@@ -772,6 +860,8 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
   const teams = JSON.parse(JSON.stringify(INITIAL_TEAMS)).map(t => ({
     ...t,
     capSpent: 0.0,
+    majorUpgradesUsed: 0,
+    aiTotalUpgradesSeason: 0,
     points: 0,
     wins: 0,
     podiums: 0,
@@ -783,35 +873,55 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
   const userTm = teams.find(t => t.id === selectedTeamId) || teams[0];
   userTm.budget = Number((userTm.budget + sponsor.upfront).toFixed(1));
 
-  const drivers = JSON.parse(JSON.stringify(INITIAL_DRIVERS)).map((d, idx) => ({
-    ...d,
-    mood: d.mood ?? (62 + ((idx * 7) % 18)),
-    fatigue: d.fatigue ?? 15,
-    trainingBoost: 0,
-    trainingXp: createDefaultTrainingXp(),
-    staminaShield: 0,
-    points: 0,
-    wins: 0,
-    podiums: 0,
-    fastestLaps: 0,
-    transferRequest: false
-  }));
+  const drivers = JSON.parse(JSON.stringify(INITIAL_DRIVERS)).map((d) => {
+    const baseMorale = d.morale ?? d.mood ?? 65;
+    return {
+      ...d,
+      morale: baseMorale,
+      mood: baseMorale,
+      formStreak: [],
+      lowMoraleStreak: 0,
+      ovrFloat: Number(d.ovr || 80),
+      weeklyFocus: null,
+      weeklyFocusDay: 0,
+      psychShield: false,
+      fatigue: d.fatigue ?? 15,
+      trainingBoost: 0,
+      trainingXp: createDefaultTrainingXp(),
+      staminaShield: 0,
+      points: 0,
+      wins: 0,
+      podiums: 0,
+      fastestLaps: 0,
+      transferRequest: false
+    };
+  });
 
   const initialProspects = (typeof ACADEMY_ROOKIES_POOL !== 'undefined' ? ACADEMY_ROOKIES_POOL.slice(0, 3) : []);
-  const freeAgents = JSON.parse(JSON.stringify([...FREE_AGENTS_POOL, ...initialProspects])).map((fa, idx) => ({
-    ...fa,
-    teamId: null,
-    mood: fa.mood ?? (60 + idx * 3),
-    fatigue: fa.fatigue ?? 12,
-    trainingBoost: 0,
-    trainingXp: createDefaultTrainingXp(),
-    staminaShield: 0,
-    points: 0,
-    wins: 0,
-    podiums: 0,
-    fastestLaps: 0,
-    transferRequest: false
-  }));
+  const freeAgents = JSON.parse(JSON.stringify([...FREE_AGENTS_POOL, ...initialProspects])).map((fa) => {
+    const baseMorale = fa.morale ?? fa.mood ?? 65;
+    return {
+      ...fa,
+      teamId: null,
+      morale: baseMorale,
+      mood: baseMorale,
+      formStreak: [],
+      lowMoraleStreak: 0,
+      ovrFloat: Number(fa.ovr || 78),
+      weeklyFocus: null,
+      weeklyFocusDay: 0,
+      psychShield: false,
+      fatigue: fa.fatigue ?? 12,
+      trainingBoost: 0,
+      trainingXp: createDefaultTrainingXp(),
+      staminaShield: 0,
+      points: 0,
+      wins: 0,
+      podiums: 0,
+      fastestLaps: 0,
+      transferRequest: false
+    };
+  });
 
   const garageParts = {};
   teams.forEach(t => {
@@ -837,6 +947,9 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     paddockPressure: 62,
     budgetCap: BUDGET_CAP_2026,
     capSpent: 0.0,
+    nextSeasonResearchInvested: 0.0,
+    recentUpgradeCompletedDay: 0,
+    recentUpgradeCompletedRound: 0,
     rules: {
       pointsTop12: false,
       extraDegMultiplier: 1.0
@@ -865,7 +978,7 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     mediaFeed: [],
     newsFeed: [
       `Stagione 2026 avviata con ${userTm.name} e sponsor ${sponsor.name} (+€${sponsor.upfront.toFixed(1)}M alla firma).`,
-      `Budget Cap FIA 2026: €${BUDGET_CAP_2026.toFixed(1)}M per sviluppo e componenti (stipendi piloti e team building fuori Cap).`
+      `Budget Cap FIA 2026: €${BUDGET_CAP_2026.toFixed(1)}M per sviluppo, danni e ricerca futura (stipendi piloti e team building fuori Cap).`
     ],
     weekend: initWeekendState(1, selectedTeamId, drivers)
   };

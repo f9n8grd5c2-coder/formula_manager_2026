@@ -435,32 +435,82 @@ function renderHubView() {
             ` : ''}
           ` : ''}
 
-          <div class="space-y-2.5">
+          <div class="space-y-3">
             ${userDrivers.map((d, dIdx) => {
-              const mood = getMoodMeta(d.mood);
+              const moraleVal = typeof getDriverMorale === 'function' ? getDriverMorale(d) : (d.morale ?? d.mood ?? 65);
+              const mood = getMoodMeta(moraleVal);
               const trait = DRIVER_TRAITS[d.trait] || DRIVER_TRAITS.tactician;
               const fat = d.fatigue ?? 15;
               const carNum = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(d.id) : (dIdx + 1);
+              const activeFocus = typeof getActiveWeeklyFocus === 'function' ? getActiveWeeklyFocus(d) : null;
+              const focusDaysLeft = typeof getWeeklyFocusDaysLeft === 'function' ? getWeeklyFocusDaysLeft(d) : 0;
+              const focusOpt = activeFocus && typeof WEEKLY_FOCUS_OPTIONS !== 'undefined' ? WEEKLY_FOCUS_OPTIONS[activeFocus] : null;
+              const formArr = Array.isArray(d.formStreak) ? d.formStreak : [];
+              const perfSign = (mood.perfBonus || 0) > 0 ? `+${mood.perfBonus} pt` : ((mood.perfBonus || 0) < 0 ? `${mood.perfBonus} pt` : '0 pt');
+              const errNote = (mood.errorRiskAdd || 0) > 0 ? ` · +${Math.round(mood.errorRiskAdd * 100)}% rischio err.` : '';
               return `
-                <button type="button" onclick="openDriverModal('${d.id}')" class="w-full text-left bg-f1bg hover:bg-slate-800/80 p-3 rounded-xl border border-f1border/70 space-y-1.5 transition">
-                  <div class="flex items-center justify-between">
-                    <div>
-                      <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-f1border text-[9px] font-mono-num font-black text-sky-300 mr-1.5">AUTO #${carNum}</span>
-                      <span class="font-mono-num font-extrabold text-xs mr-1" style="color:${team.color}">#${d.number}</span>
-                      <span class="text-sm font-extrabold text-white">${d.name}</span>
-                      <span class="text-[10px] text-slate-400 ml-1">(${d.age}a · Contr. ${d.contract}a)</span>
+                <div class="bg-f1bg p-3 rounded-xl border border-f1border/70 space-y-2">
+                  <button type="button" onclick="openDriverModal('${d.id}')" class="w-full text-left hover:opacity-90 transition space-y-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <div>
+                        <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-f1border text-[9px] font-mono-num font-black text-sky-300 mr-1.5">AUTO #${carNum}</span>
+                        <span class="font-mono-num font-extrabold text-xs mr-1" style="color:${team.color}">#${d.number}</span>
+                        <span class="text-sm font-extrabold text-white">${d.name}</span>
+                        <span class="text-[10px] text-slate-400 ml-1">(${d.age}a · ${d.contract}a)</span>
+                      </div>
+                      <div class="text-right font-mono-num shrink-0">
+                        <span class="text-xs font-black text-white">OVR ${d.ovr}</span>
+                        <span class="text-[10px] text-sky-300 ml-1">POT ${d.potential ?? d.ovr}</span>
+                      </div>
                     </div>
-                    <div class="text-right font-mono-num">
-                      <span class="text-xs font-black text-white">OVR ${d.ovr}</span>
-                      <span class="text-[10px] text-sky-300 ml-1">POT ${d.potential ?? d.ovr}</span>
+                    <div class="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                      <span class="text-slate-300">${trait.icon} ${trait.label}</span>
+                      <span class="font-mono-num ${fat >= 60 ? 'text-red-400' : 'text-sky-300'}">Fatica ${fat}% · Scheda ›</span>
+                    </div>
+                  </button>
+
+                  <div class="space-y-1 pt-1 border-t border-f1border/50">
+                    <div class="flex items-center justify-between text-[10px] font-mono-num">
+                      <span class="font-bold ${mood.color}">${mood.emoji} Morale: ${mood.label} (${moraleVal}%)</span>
+                      <span class="text-slate-400">${perfSign}${errNote}${d.psychShield ? ' · 🛡️ Shield' : ''}</span>
+                    </div>
+                    <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div class="h-full transition-all ${mood.barColor || 'bg-sky-400'}" style="width:${moraleVal}%"></div>
+                    </div>
+                    ${formArr.length > 0 ? `
+                      <div class="flex items-center justify-between text-[9px] pt-0.5">
+                        <span class="text-slate-500 uppercase font-bold">Forma (ultimi ${formArr.length}):</span>
+                        <div class="flex items-center gap-1">
+                          ${formArr.map(f => {
+                            const fCls = f.grade === 'up' ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-300' : (f.grade === 'down' ? 'bg-red-500/25 border-red-400/50 text-red-300' : 'bg-slate-800 border-slate-600/50 text-slate-300');
+                            return `<span title="${f.session} R${f.round}: P${f.pos} (atteso P${f.expPos})" class="px-1.5 py-0.5 rounded border font-mono-num font-bold ${fCls}">${f.session} P${f.pos}</span>`;
+                          }).join('')}
+                        </div>
+                      </div>
+                    ` : ''}
+                  </div>
+
+                  <div class="pt-1 border-t border-f1border/50 space-y-1.5">
+                    <div class="flex items-center justify-between text-[10px]">
+                      <span class="font-bold uppercase tracking-wider text-slate-400">Focus Settimanale</span>
+                      ${focusOpt
+                        ? `<span class="font-mono-num text-emerald-300 font-bold">${focusOpt.icon} ${focusOpt.shortLabel} (${focusDaysLeft}gg)</span>`
+                        : `<span class="text-amber-300 font-semibold">Seleziona focus</span>`}
+                    </div>
+                    <div class="grid grid-cols-3 gap-1">
+                      ${typeof WEEKLY_FOCUS_OPTIONS !== 'undefined' ? Object.values(WEEKLY_FOCUS_OPTIONS).map(opt => {
+                        const isThis = activeFocus === opt.id;
+                        const isLocked = !!activeFocus;
+                        return `
+                          <button type="button" ${isLocked ? 'disabled' : ''} onclick="setDriverWeeklyFocus('${d.id}', '${opt.id}')" title="${opt.desc}" class="py-1.5 px-1.5 rounded-lg border text-[10px] font-bold transition text-center ${isThis ? 'bg-emerald-950/60 border-emerald-400 text-emerald-200' : (isLocked ? 'bg-slate-900/50 border-f1border/40 text-slate-500 opacity-50 cursor-not-allowed' : 'bg-slate-900 hover:bg-slate-800 border-f1border text-slate-200')}">
+                            <div>${opt.icon} ${opt.id === 'physical' ? 'Fisico' : (opt.id === 'simulator' ? 'Simulatore' : 'Psicologo')}</div>
+                            <div class="text-[8px] font-mono-num ${opt.cost > 0 ? 'text-amber-300' : 'text-slate-400'}">${opt.cost > 0 ? `-€${opt.cost.toFixed(1)}M` : (opt.id === 'simulator' ? '+10% Fat.' : 'Incluso')}</div>
+                          </button>
+                        `;
+                      }).join('') : ''}
                     </div>
                   </div>
-                  <div class="flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                    <span class="font-semibold ${mood.color}">${mood.emoji} ${mood.label} (${d.mood ?? 65})</span>
-                    <span class="text-slate-300">${trait.icon} ${trait.label}</span>
-                    <span class="font-mono-num ${fat >= 60 ? 'text-red-400' : 'text-sky-300'}">Fatica ${fat}% · Scheda ›</span>
-                  </div>
-                </button>
+                </div>
               `;
             }).join('')}
           </div>
@@ -698,13 +748,32 @@ function renderRndView() {
             </div>
           </div>
           `;
-        })() : `
+        })() : (() => {
+          const majorUsed = team.majorUpgradesUsed || 0;
+          const activeMajor = pendingList.some(u => u.tierKey === 'major');
+          const slotsFull = pendingList.length >= 2;
+          const nsUnlocked = typeof isNextSeasonResearchUnlocked === 'function' ? isNextSeasonResearchUnlocked() : false;
+          const nsInvested = Number(gameState.nextSeasonResearchInvested || 0);
+          const nsMitPct = Math.round(Math.min(16, (nsInvested / 5) * 3.8));
+          const nsBoost = Math.min(2.4, (nsInvested / 5) * 0.40);
+          return `
+          <div class="bg-f1card border border-f1border rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num">
+            <span class="${slotsFull ? 'text-amber-300 font-black' : 'text-sky-300 font-bold'}">🏭 Slot Fabbrica: ${pendingList.length}/2 attivi</span>
+            <span class="${majorUsed >= 2 ? 'text-red-400 font-black' : 'text-slate-300 font-bold'}">🚀 Agg. Maggiori Stagione: ${majorUsed}/2</span>
+          </div>
+
           ${confirmBox ? (() => {
             const curTarget = confirmBox.targetCar || 'both';
+            const dimPct = Math.round((confirmBox.diminishMult ?? 1) * 100);
+            const corrPct = Math.round((confirmBox.corrRisk ?? 0.10) * 100);
             return `
               <div class="bg-amber-950/50 border-2 border-amber-400 rounded-2xl p-4 space-y-3">
                 <div class="text-xs font-black uppercase tracking-wider text-amber-300">Conferma Avvio Sviluppo</div>
-                <div class="text-sm font-extrabold text-white">${confirmBox.areaLabel} — Pacchetto ${confirmBox.tierLabel} (+${confirmBox.gain})</div>
+                <div class="text-sm font-extrabold text-white">${confirmBox.areaLabel} — ${confirmBox.tierLabel}${confirmBox.partHint ? ` (${confirmBox.partHint})` : ''}</div>
+                <div class="grid grid-cols-2 gap-2 text-[11px] font-mono-num bg-f1bg p-2.5 rounded-xl border border-f1border/70">
+                  <div>Guadagno Stimato: <strong class="text-emerald-400">+${Number(confirmBox.gain).toFixed(2)}</strong> <span class="text-slate-400">(base +${confirmBox.baseGain}${dimPct < 100 ? ` · rend. ${dimPct}%` : ''})</span></div>
+                  <div>Rischio Correlazione: <strong class="text-amber-300">${corrPct}%</strong></div>
+                </div>
                 <div class="space-y-1">
                   <div class="text-[10px] font-bold uppercase tracking-wider text-slate-300">Vettura destinataria aggiornamento:</div>
                   <div class="grid grid-cols-3 gap-1.5">
@@ -730,7 +799,7 @@ function renderRndView() {
 
           ${pendingList.length > 0 ? `
             <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2">
-              <div class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Lavori in Corso in Fabbrica</div>
+              <div class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Lavori in Corso in Fabbrica (${pendingList.length}/2)</div>
               ${pendingList.map(u => {
                 const tCar = u.targetCar || 'both';
                 const targetTag = tCar === 1
@@ -739,8 +808,8 @@ function renderRndView() {
                 return `
                   <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/70 flex items-center justify-between gap-2">
                     <div>
-                      <div class="text-xs font-extrabold text-white uppercase">${u.area} (+${u.gain}) · <span class="text-amber-300">${targetTag}</span></div>
-                      <div class="text-[10px] text-slate-400 font-mono-num">Completamento tra ${u.daysLeft} gg · Costo €${Number(u.cost || 4.5).toFixed(1)}M</div>
+                      <div class="text-xs font-extrabold text-white uppercase">${u.area} · ${u.tierLabel || ''} (+${u.gain}) · <span class="text-amber-300">${targetTag}</span></div>
+                      <div class="text-[10px] text-slate-400 font-mono-num">Completamento tra ${u.daysLeft} gg · Costo €${Number(u.cost || 1.8).toFixed(1)}M · Rischio corr. ${Math.round((u.corrRisk ?? 0.1) * 100)}%</div>
                     </div>
                     <button onclick="cancelPendingUpgradeWithRefund('${u.id}')" class="px-2.5 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-[10px] font-extrabold text-red-200">
                       Annulla (-20%)
@@ -765,17 +834,55 @@ function renderRndView() {
                   </span>
                 </div>
                 <div class="grid grid-cols-3 gap-1.5">
-                  ${Object.values(RND_TIERS).map(t => `
-                    <button onclick="requestUpgradeConfirm('${areaObj.key}', '${t.id}', 'both')" class="p-2 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-left">
-                      <div class="text-[11px] font-extrabold text-white">${t.label} (+${t.gain})</div>
-                      <div class="text-[10px] font-mono-num text-amber-300">€${t.cost.toFixed(1)}M · ${t.days}gg</div>
-                    </button>
-                  `).join('')}
+                  ${Object.values(RND_TIERS).map(t => {
+                    const eff = typeof computeEffectiveUpgradeGain === 'function'
+                      ? computeEffectiveUpgradeGain(areaObj.val, t.gain)
+                      : { gain: t.gain, mult: 1.0 };
+                    const majorBlocked = t.id === 'major' && (activeMajor || majorUsed >= 2);
+                    const isDisabled = slotsFull || majorBlocked;
+                    return `
+                      <button ${isDisabled ? 'disabled' : ''} onclick="requestUpgradeConfirm('${areaObj.key}', '${t.id}', 'both')" class="p-2 rounded-xl bg-f1bg border border-f1border text-left transition ${isDisabled ? 'opacity-45 cursor-not-allowed' : 'hover:bg-slate-800'}">
+                        <div class="text-[11px] font-extrabold text-white leading-tight">${t.partHint || t.label}</div>
+                        <div class="text-[10px] font-mono-num text-emerald-400 font-bold">+${eff.gain.toFixed(2)} ${eff.mult < 1 ? `<span class="text-slate-400">(${Math.round(eff.mult * 100)}%)</span>` : ''}</div>
+                        <div class="text-[10px] font-mono-num text-amber-300">€${t.cost.toFixed(1)}M · ${t.days}gg · ${Math.round((t.corrRisk || 0.1) * 100)}%</div>
+                      </button>
+                    `;
+                  }).join('')}
                 </div>
               </div>
             `).join('')}
           </div>
-        `}
+
+          <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <div class="text-xs font-extrabold uppercase tracking-wider text-purple-300">🔬 Ricerca & Sviluppo Prossima Stagione</div>
+                <div class="text-[11px] text-slate-400">
+                  ${nsUnlocked
+                    ? `Riduce la perdita regolamentare nel passaggio al ${gameState.season + 1} (nel Budget Cap).`
+                    : `Sbloccata da Giugno (${gameState.season}-06-01) per preparare la monoposto ${gameState.season + 1}.`}
+                </div>
+              </div>
+              <span class="text-xs font-mono-num font-black ${nsInvested > 0 ? 'text-emerald-400' : 'text-slate-400'}">
+                €${nsInvested.toFixed(1)}M
+              </span>
+            </div>
+            ${nsInvested > 0 ? `
+              <div class="text-[10px] font-mono-num text-emerald-300 bg-emerald-950/35 px-2.5 py-1.5 rounded-xl border border-emerald-500/30">
+                Protezione attuale ${gameState.season + 1}: -${nsMitPct}% perdita regolamentare · +${nsBoost.toFixed(1)} pt base
+              </div>
+            ` : ''}
+            <div class="grid grid-cols-2 gap-2">
+              <button ${!nsUnlocked ? 'disabled' : ''} onclick="investNextSeasonResearch(5)" class="py-2 px-3 rounded-xl border text-xs font-extrabold font-mono-num transition ${nsUnlocked ? 'bg-f1bg hover:bg-slate-800 border-purple-500/50 text-white' : 'bg-f1bg border-f1border text-slate-500 opacity-45 cursor-not-allowed'}">
+                Investi €5.0M
+              </button>
+              <button ${!nsUnlocked ? 'disabled' : ''} onclick="investNextSeasonResearch(10)" class="py-2 px-3 rounded-xl border text-xs font-extrabold font-mono-num transition ${nsUnlocked ? 'bg-purple-950/50 hover:bg-purple-900/60 border-purple-400/60 text-purple-100' : 'bg-f1bg border-f1border text-slate-500 opacity-45 cursor-not-allowed'}">
+                Investi €10.0M
+              </button>
+            </div>
+          </div>
+        `;
+        })()}
       </div>
     </div>
   `;
@@ -1697,13 +1804,17 @@ function renderStrategyConfiguratorBlock(track, uDrivers, isLiveOverlay = false)
         const plannedSeq = [st.startTyre];
         if (st.stints >= 2) plannedSeq.push(st.pit1Tyre);
         if (st.stints >= 3) plannedSeq.push(st.pit2Tyre);
-        const isWetRace = !!gameState.weekend?.quali?.isWet;
+        const raceWeatherPlan = typeof ensurePreRaceWeatherPlan === 'function' ? ensurePreRaceWeatherPlan(track, false) : forecastPlan;
+        const isWetStart = typeof isWeatherPlanWetAtStart === 'function'
+          ? isWeatherPlanWetAtStart(raceWeatherPlan, !!gameState.weekend?.quali?.isWet)
+          : !!gameState.weekend?.quali?.isWet;
+        const hasRainInRace = isWetStart || raceWeatherPlan?.type === 'rain_coming' || !!gameState.weekend?.race?.isWet || (gameState.weekend?.race?.rainIntensity || 0) > 0;
         const gridEntry = (gameState.weekend?.quali?.grid || []).find(g => g.driverId === ud.id);
         const carWear = typeof getDriverCarWearState === 'function' ? getDriverCarWearState(ud.id) : { maxWear: 0, puWear: 0, chassisWear: 0 };
         const ruleCheck = typeof checkTwoCompoundRuleCompliance === 'function'
           ? checkTwoCompoundRuleCompliance(plannedSeq)
           : { compliant: true };
-        const showDryRuleWarn = !isLiveOverlay && !isWetRace && !ruleCheck.compliant;
+        const showDryRuleWarn = !isLiveOverlay && !hasRainInRace && !ruleCheck.compliant;
         return `
           <div class="bg-f1bg p-3 rounded-xl border ${showDryRuleWarn ? 'border-red-500/70' : 'border-f1border/70'} space-y-2.5">
             <div class="flex justify-between items-center text-xs font-extrabold text-white gap-2">
@@ -1747,50 +1858,68 @@ ${!isLiveOverlay && st.recommended ? `
             </div>
 
             ${!isLiveOverlay ? `
-              <div class="space-y-1">
-                <div class="text-[10px] text-slate-400 font-bold">Stint 1 — Gomma alla partenza:</div>
-                <div class="grid grid-cols-3 gap-1.5">
-                  ${['S', 'M', 'H'].map(c => `
-                    <button onclick="setPreRaceChoice('${sk}', 'startTyre', '${c}')" style="${getTyreButtonStyle(c, st.startTyre === c)}" class="py-1 rounded-lg text-xs font-black border transition">${c}</button>
-                  `).join('')}
-                </div>
-              </div>
+              ${(() => {
+                const startTyres = hasRainInRace ? ['S', 'M', 'H', 'I', 'W'] : ['S', 'M', 'H'];
+                return `
+                  <div class="space-y-1">
+                    <div class="flex items-center justify-between text-[10px] text-slate-400 font-bold">
+                      <span>Stint 1 — Gomma alla partenza:</span>
+                      ${hasRainInRace ? `<span class="text-sky-300">I = Intermedie · W = Full Wet</span>` : ''}
+                    </div>
+                    <div class="grid ${startTyres.length === 5 ? 'grid-cols-5' : 'grid-cols-3'} gap-1.5">
+                      ${startTyres.map(c => `
+                        <button onclick="setPreRaceChoice('${sk}', 'startTyre', '${c}')" style="${getTyreButtonStyle(c, st.startTyre === c)}" class="py-1 rounded-lg text-xs font-black border transition">${c}</button>
+                      `).join('')}
+                    </div>
+                  </div>
+                `;
+              })()}
             ` : ''}
 
             ${st.stints >= 2 ? `
-              <div class="space-y-1.5 pt-1 border-t border-f1border/60">
-                <div class="flex items-center justify-between gap-2 text-[11px] font-mono-num text-slate-200">
-                  <span class="inline-flex items-center gap-1">Pit 1 al Giro <strong>${st.pit1Lap}</strong> → ${getTyreBadgeHtml(st.pit1Tyre, 'xs')}</span>
-                  <div class="flex items-center gap-1">
-                    <button type="button" onclick="stepPreRacePitLap('${sk}', 'pit1Lap', -1)" class="w-8 h-8 rounded-lg bg-f1card hover:bg-slate-700 border border-f1border font-black text-sm text-white flex items-center justify-center">-</button>
-                    <input type="number" min="3" max="${Math.max(6, track.laps - 3)}" value="${st.pit1Lap}" onchange="setPreRaceChoice('${sk}', 'pit1Lap', this.value)" class="w-14 h-8 rounded-lg bg-f1card border border-f1border text-center font-mono-num font-black text-xs text-white focus:outline-none focus:border-sky-400" />
-                    <button type="button" onclick="stepPreRacePitLap('${sk}', 'pit1Lap', 1)" class="w-8 h-8 rounded-lg bg-f1card hover:bg-slate-700 border border-f1border font-black text-sm text-white flex items-center justify-center">+</button>
+              ${(() => {
+                const pitTyres = (hasRainInRace || isLiveOverlay) ? ['S', 'M', 'H', 'I', 'W'] : ['S', 'M', 'H'];
+                return `
+                  <div class="space-y-1.5 pt-1 border-t border-f1border/60">
+                    <div class="flex items-center justify-between gap-2 text-[11px] font-mono-num text-slate-200">
+                      <span class="inline-flex items-center gap-1">Pit 1 al Giro <strong>${st.pit1Lap}</strong> → ${getTyreBadgeHtml(st.pit1Tyre, 'xs')}</span>
+                      <div class="flex items-center gap-1">
+                        <button type="button" onclick="stepPreRacePitLap('${sk}', 'pit1Lap', -1)" class="w-8 h-8 rounded-lg bg-f1card hover:bg-slate-700 border border-f1border font-black text-sm text-white flex items-center justify-center">-</button>
+                        <input type="number" min="3" max="${Math.max(6, track.laps - 3)}" value="${st.pit1Lap}" onchange="setPreRaceChoice('${sk}', 'pit1Lap', this.value)" class="w-14 h-8 rounded-lg bg-f1card border border-f1border text-center font-mono-num font-black text-xs text-white focus:outline-none focus:border-sky-400" />
+                        <button type="button" onclick="stepPreRacePitLap('${sk}', 'pit1Lap', 1)" class="w-8 h-8 rounded-lg bg-f1card hover:bg-slate-700 border border-f1border font-black text-sm text-white flex items-center justify-center">+</button>
+                      </div>
+                    </div>
+                    <div class="grid ${pitTyres.length === 5 ? 'grid-cols-5' : 'grid-cols-3'} gap-1">
+                      ${pitTyres.map(c => `
+                        <button onclick="setPreRaceChoice('${sk}', 'pit1Tyre', '${c}')" style="${getTyreButtonStyle(c, st.pit1Tyre === c)}" class="py-1 rounded-lg text-[10px] font-black border transition">${c}</button>
+                      `).join('')}
+                    </div>
                   </div>
-                </div>
-                <div class="grid grid-cols-4 gap-1">
-                  ${['S', 'M', 'H', 'I'].map(c => `
-                    <button onclick="setPreRaceChoice('${sk}', 'pit1Tyre', '${c}')" style="${getTyreButtonStyle(c, st.pit1Tyre === c)}" class="py-1 rounded-lg text-[10px] font-black border transition">${c}</button>
-                  `).join('')}
-                </div>
-              </div>
+                `;
+              })()}
             ` : ''}
 
             ${st.stints >= 3 ? `
-              <div class="space-y-1.5 pt-1 border-t border-f1border/60">
-                <div class="flex items-center justify-between gap-2 text-[11px] font-mono-num text-slate-200">
-                  <span class="inline-flex items-center gap-1">Pit 2 al Giro <strong>${st.pit2Lap}</strong> → ${getTyreBadgeHtml(st.pit2Tyre, 'xs')}</span>
-                  <div class="flex items-center gap-1">
-                    <button type="button" onclick="stepPreRacePitLap('${sk}', 'pit2Lap', -1)" class="w-8 h-8 rounded-lg bg-f1card hover:bg-slate-700 border border-f1border font-black text-sm text-white flex items-center justify-center">-</button>
-                    <input type="number" min="${Math.min(track.laps - 2, st.pit1Lap + 3)}" max="${Math.max(8, track.laps - 2)}" value="${st.pit2Lap}" onchange="setPreRaceChoice('${sk}', 'pit2Lap', this.value)" class="w-14 h-8 rounded-lg bg-f1card border border-f1border text-center font-mono-num font-black text-xs text-white focus:outline-none focus:border-emerald-400" />
-                    <button type="button" onclick="stepPreRacePitLap('${sk}', 'pit2Lap', 1)" class="w-8 h-8 rounded-lg bg-f1card hover:bg-slate-700 border border-f1border font-black text-sm text-white flex items-center justify-center">+</button>
+              ${(() => {
+                const pitTyres = (hasRainInRace || isLiveOverlay) ? ['S', 'M', 'H', 'I', 'W'] : ['S', 'M', 'H'];
+                return `
+                  <div class="space-y-1.5 pt-1 border-t border-f1border/60">
+                    <div class="flex items-center justify-between gap-2 text-[11px] font-mono-num text-slate-200">
+                      <span class="inline-flex items-center gap-1">Pit 2 al Giro <strong>${st.pit2Lap}</strong> → ${getTyreBadgeHtml(st.pit2Tyre, 'xs')}</span>
+                      <div class="flex items-center gap-1">
+                        <button type="button" onclick="stepPreRacePitLap('${sk}', 'pit2Lap', -1)" class="w-8 h-8 rounded-lg bg-f1card hover:bg-slate-700 border border-f1border font-black text-sm text-white flex items-center justify-center">-</button>
+                        <input type="number" min="${Math.min(track.laps - 2, st.pit1Lap + 3)}" max="${Math.max(8, track.laps - 2)}" value="${st.pit2Lap}" onchange="setPreRaceChoice('${sk}', 'pit2Lap', this.value)" class="w-14 h-8 rounded-lg bg-f1card border border-f1border text-center font-mono-num font-black text-xs text-white focus:outline-none focus:border-emerald-400" />
+                        <button type="button" onclick="stepPreRacePitLap('${sk}', 'pit2Lap', 1)" class="w-8 h-8 rounded-lg bg-f1card hover:bg-slate-700 border border-f1border font-black text-sm text-white flex items-center justify-center">+</button>
+                      </div>
+                    </div>
+                    <div class="grid ${pitTyres.length === 5 ? 'grid-cols-5' : 'grid-cols-3'} gap-1">
+                      ${pitTyres.map(c => `
+                        <button onclick="setPreRaceChoice('${sk}', 'pit2Tyre', '${c}')" style="${getTyreButtonStyle(c, st.pit2Tyre === c)}" class="py-1 rounded-lg text-[10px] font-black border transition">${c}</button>
+                      `).join('')}
+                    </div>
                   </div>
-                </div>
-                <div class="grid grid-cols-4 gap-1">
-                  ${['S', 'M', 'H', 'I'].map(c => `
-                    <button onclick="setPreRaceChoice('${sk}', 'pit2Tyre', '${c}')" style="${getTyreButtonStyle(c, st.pit2Tyre === c)}" class="py-1 rounded-lg text-[10px] font-black border transition">${c}</button>
-                  `).join('')}
-                </div>
-              </div>
+                `;
+              })()}
             ` : ''}
           </div>
         `;
@@ -1813,9 +1942,12 @@ function renderPreSprintStrategy(w, track, uDrivers) {
   const strat = ensureSprintStrategy(track);
   const sprintLaps = getSprintLaps(track);
   const stintsInfo = getEstimatedStints(track, gameState.rules);
-  const isWet = !!w.sprintQuali?.isWet;
   const grid = w.sprintQuali?.grid || [];
   const forecastPlan = typeof ensurePreRaceWeatherPlan === 'function' ? ensurePreRaceWeatherPlan(track, true) : null;
+  const isWet = typeof isWeatherPlanWetAtStart === 'function'
+    ? isWeatherPlanWetAtStart(forecastPlan, !!w.sprintQuali?.isWet)
+    : !!w.sprintQuali?.isWet;
+  const hasSprintRain = isWet || forecastPlan?.type === 'rain_coming';
   const forecast = forecastPlan && typeof getPreRaceWeatherForecastSummary === 'function'
     ? getPreRaceWeatherForecastSummary(forecastPlan, sprintLaps, true)
     : null;
@@ -1861,6 +1993,7 @@ function renderPreSprintStrategy(w, track, uDrivers) {
         const sk = idx === 0 ? 'd1' : 'd2';
         const st = strat[sk];
         const gPos = grid.find(g => g.driverId === ud.id)?.gridPos || '-';
+        const sprintTyres = hasSprintRain ? ['S', 'M', 'H', 'I', 'W'] : ['S', 'M', 'H'];
         return `
           <div class="bg-f1bg p-3 rounded-xl border border-f1border/70 space-y-2.5">
             <div class="flex justify-between items-center text-xs font-extrabold text-white">
@@ -1878,9 +2011,12 @@ function renderPreSprintStrategy(w, track, uDrivers) {
             ` : ''}
 
             <div class="space-y-1">
-              <div class="text-[10px] text-slate-400 font-bold">Mescola partenza Sprint:</div>
-              <div class="grid ${isWet ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5">
-                ${(isWet ? ['I', 'W'] : ['S', 'M', 'H']).map(c => `
+              <div class="flex items-center justify-between text-[10px] text-slate-400 font-bold">
+                <span>Mescola partenza Sprint:</span>
+                ${hasSprintRain ? `<span class="text-sky-300">I = Intermedie · W = Full Wet</span>` : ''}
+              </div>
+              <div class="grid ${sprintTyres.length === 5 ? 'grid-cols-5' : 'grid-cols-3'} gap-1.5">
+                ${sprintTyres.map(c => `
                   <button onclick="setPreSprintChoice('${sk}', 'tyre', '${c}')" style="${getTyreButtonStyle(c, st.tyre === c)}" class="py-1.5 rounded-lg text-xs font-black border transition">${c}</button>
                 `).join('')}
               </div>
@@ -2334,6 +2470,8 @@ function renderRaceSummaryPhase(w) {
   if (!res) return '';
   const fl = res.fastestLap;
   const fp = res.fastestPitStop;
+  const repairs = Array.isArray(res.crashRepairs) ? res.crashRepairs : [];
+  const totalRepairs = repairs.reduce((s, r) => s + Number(r.cost || 0), 0);
   return `
     <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
       <div class="flex items-center justify-between gap-2">
@@ -2344,6 +2482,20 @@ function renderRaceSummaryPhase(w) {
           ${fp ? `<div class="text-[11px] font-mono-num text-sky-300 font-bold mt-0.5">⚡ Pit Stop più veloce: ${fp.code} (${fp.teamName}) · ${fp.stopSec.toFixed(2)}s</div>` : ''}
         </div>
       </div>
+      ${repairs.length > 0 ? `
+        <div class="bg-red-950/55 border border-red-500/50 rounded-xl p-3 space-y-1">
+          <div class="flex items-center justify-between text-xs font-extrabold text-red-300">
+            <span>💸 Costi Riparazioni Danni Weekend</span>
+            <span class="font-mono-num">-€${totalRepairs.toFixed(1)}M (Cassa & Cap)</span>
+          </div>
+          ${repairs.map(rp => `
+            <div class="flex items-center justify-between text-[11px] font-mono-num text-slate-200">
+              <span>${rp.code} · ${rp.session} (${rp.reason})</span>
+              <span class="text-red-300 font-bold">-€${Number(rp.cost).toFixed(1)}M</span>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
       ${renderPodiumHighlightsStrip(res, 'race')}
       <div class="space-y-1.5 max-h-64 overflow-y-auto no-scrollbar">
         ${res.classification.map(r => {
@@ -2525,14 +2677,46 @@ function renderActiveModal() {
             </div>
           </div>
 
-          <div class="bg-f1bg p-3 rounded-xl border border-f1border/70 space-y-1.5 text-xs">
-            <div class="flex items-center justify-between">
-              <span class="font-bold text-white">${trait.icon} ${trait.label}</span>
-              <span class="${mood.color} font-semibold">${mood.emoji} ${mood.label} (${drv.mood ?? 65}/100)</span>
-            </div>
-            <div class="text-[11px] text-slate-400">${trait.desc}</div>
-            ${(drv.staminaShield || 0) > 0 ? `<div class="text-[10px] font-bold text-emerald-300">🛡️ Scudo atletico attivo per il prossimo GP</div>` : ''}
-          </div>
+          ${(() => {
+            const mVal = typeof getDriverMorale === 'function' ? getDriverMorale(drv) : (drv.morale ?? drv.mood ?? 65);
+            const mMeta = getMoodMeta(mVal);
+            const fArr = Array.isArray(drv.formStreak) ? drv.formStreak : [];
+            const perfTxt = (mMeta.perfBonus || 0) > 0 ? `+${mMeta.perfBonus} pt pista` : ((mMeta.perfBonus || 0) < 0 ? `${mMeta.perfBonus} pt pista` : 'neutro');
+            const errTxt = (mMeta.errorRiskAdd || 0) > 0 ? ` · +${Math.round(mMeta.errorRiskAdd * 100)}% err.` : '';
+            const actFocus = typeof getActiveWeeklyFocus === 'function' ? getActiveWeeklyFocus(drv) : null;
+            const actFocusOpt = actFocus && typeof WEEKLY_FOCUS_OPTIONS !== 'undefined' ? WEEKLY_FOCUS_OPTIONS[actFocus] : null;
+            return `
+              <div class="bg-f1bg p-3 rounded-xl border border-f1border/70 space-y-2 text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-white">${trait.icon} ${trait.label}</span>
+                  <span class="${mMeta.color} font-semibold">${mMeta.emoji} ${mMeta.label} (${mVal}%)</span>
+                </div>
+                <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div class="h-full transition-all ${mMeta.barColor || 'bg-sky-400'}" style="width:${mVal}%"></div>
+                </div>
+                <div class="flex items-center justify-between text-[10px] font-mono-num text-slate-400">
+                  <span>Impatto pista: <strong class="${mMeta.color}">${perfTxt}${errTxt}</strong></span>
+                  <span>OVR esatto: <strong class="text-white">${Number(drv.ovrFloat ?? drv.ovr).toFixed(2)}</strong></span>
+                </div>
+                ${fArr.length > 0 ? `
+                  <div class="flex items-center justify-between text-[10px]">
+                    <span class="text-slate-400">Ultimi 5 risultati:</span>
+                    <div class="flex gap-1">
+                      ${fArr.map(f => {
+                        const c = f.grade === 'up' ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-300' : (f.grade === 'down' ? 'bg-red-500/25 border-red-400/50 text-red-300' : 'bg-slate-800 border-slate-600/50 text-slate-300');
+                        return `<span class="px-1.5 py-0.5 rounded border font-mono-num font-bold ${c}">${f.session} P${f.pos}</span>`;
+                      }).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+                ${(drv.lowMoraleStreak || 0) >= 2 ? `<div class="text-[10px] font-bold text-red-400">⚠️ Serie morale critico: ${drv.lowMoraleStreak} GP consecutivi sotto 35%</div>` : ''}
+                ${actFocusOpt ? `<div class="text-[10px] font-bold text-sky-300">${actFocusOpt.icon} Focus attivo: ${actFocusOpt.label}</div>` : ''}
+                <div class="text-[11px] text-slate-400">${trait.desc}</div>
+                ${(drv.staminaShield || 0) > 0 ? `<div class="text-[10px] font-bold text-emerald-300">🛡️ Scudo atletico attivo per il prossimo GP</div>` : ''}
+                ${drv.psychShield ? `<div class="text-[10px] font-bold text-purple-300">🧠 Media Shield attivo: protezione anti-crollo morale</div>` : ''}
+              </div>
+            `;
+          })()}
 
           <div class="grid grid-cols-5 gap-1.5 text-center font-mono-num text-xs">
             <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
