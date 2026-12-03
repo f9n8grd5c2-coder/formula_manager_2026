@@ -81,6 +81,9 @@ function advanceSingleDay(silent = false) {
         : effGain;
 
       applyGarageUpgradeToTeam(tm, upg.area, deliveredGain, tCar);
+      if (typeof recordTelemetryUpgradeCompleted === 'function') {
+        recordTelemetryUpgradeCompleted(tm.id, upg.tierKey, upg.area, tCar, deliveredGain, upg.cost, corrFlaw);
+      }
       gameState.recentUpgradeCompletedDay = gameState.careerDay || 1;
       gameState.recentUpgradeCompletedRound = gameState.round || 1;
 
@@ -309,6 +312,9 @@ function setDriverWeeklyFocus(driverId, focusId) {
     }
   } else if (focusId === 'psych') {
     drv.fatigue = Math.min(100, Math.max(0, (drv.fatigue ?? 15) + opt.fatigueDelta));
+    if (typeof recordTelemetryPsychCost === 'function') {
+      recordTelemetryPsychCost(opt.cost, opt.label, drv.code);
+    }
     const prevMorale = getDriverMorale(drv);
     const nextMorale = setDriverMorale(drv, prevMorale + 10);
     gameState.newsFeed.unshift(`MORALE ${drv.code} (+${nextMorale - prevMorale} -> ${nextMorale}%): Supporto Psicologico & Media Shield attivo (7 gg).`);
@@ -497,6 +503,9 @@ function runExtraActivity(kind) {
   } else if (kind === 'team_building') {
     const cost = 2.0;
     if (!chargeTeamExpense(cost, false, 'Team Building Scuderia')) return;
+    if (typeof recordTelemetryPsychCost === 'function') {
+      recordTelemetryPsychCost(cost, 'Team Building Scuderia', 'TEAM');
+    }
     uDrivers.forEach(d => {
       d.fatigue = Math.max(0, (d.fatigue ?? 15) - 8);
       adjustDriverMood(d.id, 7, 'Ritiro di team building e confronto costruttivo');
@@ -788,6 +797,9 @@ function boostSinglePart(partId) {
   part.perf += 16;
   part.rel = Math.min(99, part.rel + 2);
   syncTeamStatsFromGarage(team.id);
+  if (typeof recordTelemetryDirectGarageUpgrade === 'function') {
+    recordTelemetryDirectGarageUpgrade(team.id, part.name, cost, `Auto #${part.assignedCar || 1}`, '+16 Perf / +2% Affid.');
+  }
   showToast(`${part.name}: +16 Perf, +2% Affidabilità (-€2.0M nel Cap)`, 'success');
   saveGame();
   renderApp();
@@ -799,6 +811,9 @@ function buildNewGaragePart(slot) {
   if (!chargeTeamExpense(cost, true, `Nuovo componente ${slot.toUpperCase()} in fabbrica`)) return;
   const list = gameState.garageParts[team.id] || [];
   const carTab = gameState.garageCarTab || 1;
+  if (typeof recordTelemetryDirectGarageUpgrade === 'function') {
+    recordTelemetryDirectGarageUpgrade(team.id, `Componente ${slot.toUpperCase()}`, cost, `Auto #${carTab}`, 'Nuova specifica');
+  }
   const basePerf = Math.round(((team.aero + team.pu + team.chassis) / 3) * 40) + 25;
   const slotLabels = { pu: 'Power Unit Spec-Evo', chassis: 'Cambio & Telaio Spec-Evo', steer: 'Sterzo & Aero Spec-Evo' };
   const existing = list.find(p => p.assignedCar === carTab && p.slot === slot);
@@ -865,6 +880,9 @@ function investNextSeasonResearch(amount) {
   if (!chargeTeamExpense(investAmt, true, `R&D Prossima Stagione (+€${investAmt.toFixed(0)}M)`)) return;
 
   gameState.nextSeasonResearchInvested = Number(((gameState.nextSeasonResearchInvested || 0) + investAmt).toFixed(1));
+  if (typeof recordTelemetryNextSeasonInvestment === 'function') {
+    recordTelemetryNextSeasonInvestment(investAmt);
+  }
   pushMediaQuote('Sviluppo Futuro', `${team.name} investe €${investAmt.toFixed(1)}M nella monoposto ${gameState.season + 1} (totale €${gameState.nextSeasonResearchInvested.toFixed(1)}M).`);
   showToast(`🔬 Investiti €${investAmt.toFixed(1)}M nella monoposto ${gameState.season + 1}!`, 'success');
   saveGame();
@@ -995,6 +1013,9 @@ function confirmAndBuyUpgrade() {
   if (pending.tierKey === 'major') {
     tm.majorUpgradesUsed = (tm.majorUpgradesUsed || 0) + 1;
   }
+  if (typeof recordTelemetryUpgradeStarted === 'function') {
+    recordTelemetryUpgradeStarted(tm.id, pending.tierKey, pending.cost);
+  }
   gameState.pendingUpgrades.push({
     id: `upg_${Date.now()}`,
     area: pending.area,
@@ -1024,6 +1045,9 @@ function cancelPendingUpgradeWithRefund(upgId) {
   }
   const refundAmount = Number(((removed.cost || 1.8) * 0.8).toFixed(1));
   refundTeamExpense(refundAmount, true, `Annullato sviluppo ${removed.area.toUpperCase()}`);
+  if (typeof recordTelemetryUpgradeRefund === 'function') {
+    recordTelemetryUpgradeRefund(gameState.userTeamId, refundAmount);
+  }
   showToast(`Sviluppo annullato: rimborsati €${refundAmount.toFixed(1)}M (cassa e Cap).`, 'info');
   saveGame();
   renderApp();
@@ -1476,6 +1500,9 @@ function processAiDailyUpdates() {
           ? Number(Math.max(0.1, effGain * 0.45).toFixed(2))
           : effGain;
         applyGarageUpgradeToTeam(tm, upg.area, deliveredGain);
+        if (typeof recordTelemetryUpgradeCompleted === 'function') {
+          recordTelemetryUpgradeCompleted(tm.id, upg.tierKey, upg.area, 'both', deliveredGain, upg.cost || 0, corrFlaw);
+        }
         if (upg.tierKey !== 'minor') {
           const flawMsg = corrFlaw ? ' (resa ridotta da correlazione imperfetta)' : '';
           pushMediaQuote('Reparto Tecnico', `${tm.name} porta in pista un pacchetto ${upg.tierLabel} (${upg.area.toUpperCase()} +${deliveredGain})${flawMsg}.`);
@@ -1535,6 +1562,9 @@ function processAiDailyUpdates() {
       if (chosenTier.id === 'major') {
         tm.majorUpgradesUsed = (tm.majorUpgradesUsed || 0) + 1;
       }
+      if (typeof recordTelemetryUpgradeStarted === 'function') {
+        recordTelemetryUpgradeStarted(tm.id, chosenTier.id, chosenTier.cost);
+      }
 
       gameState.aiPendingUpgrades.push({
         id: `ai_upg_${tm.id}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -1545,7 +1575,8 @@ function processAiDailyUpdates() {
         baseGain: chosenTier.gain,
         gain: previewGain,
         corrRisk: chosenTier.corrRisk ?? 0.12,
-        daysLeft: chosenTier.days
+        daysLeft: chosenTier.days,
+        cost: chosenTier.cost
       });
     });
 
@@ -2010,8 +2041,14 @@ function openOffSeasonMarketWindow() {
     }
   });
 
+  gameState.archivedSeasonReports = gameState.archivedSeasonReports || {};
+  if (typeof buildTelemetryBalanceReportText === 'function') {
+    gameState.archivedSeasonReports[gameState.season] = buildTelemetryBalanceReportText(gameState);
+  }
+
   if (gameState.season >= gameState.maxSeasons) {
-    showToast('Ciclo di 7 stagioni completato! Consulta l\'Albo d\'Oro o gestisci i salvataggi.', 'info');
+    saveGame();
+    showToast('Ciclo di 7 stagioni completato! Consulta l\'Albo d\'Oro o esporta il Report Finale.', 'info');
     return;
   }
 
@@ -2113,6 +2150,10 @@ function startNewSeasonAfterOffSeason(silent = false) {
   gameState.offSeasonMarket = null;
   gameState.season += 1;
   gameState.round = 1;
+
+  if (typeof resetSeasonSnapshotAndTelemetry === 'function') {
+    resetSeasonSnapshotAndTelemetry();
+  }
 
   const feb22 = new Date(Date.UTC(gameState.season, 1, 22));
   const offsetToMonday = (8 - feb22.getUTCDay()) % 7;

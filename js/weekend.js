@@ -886,6 +886,9 @@ function chargeCrashRepairCost(teamId, driver, sessionLabel, reason, minCost = 1
   const cost = Number((minCost + Math.random() * (maxCost - minCost)).toFixed(1));
   tm.budget = Number(Math.max(0, tm.budget - cost).toFixed(1));
   tm.capSpent = Number(((tm.capSpent || 0) + cost).toFixed(1));
+  if (typeof recordTelemetryCrashCost === 'function') {
+    recordTelemetryCrashCost(tm.id, driver, sessionLabel, reason, cost);
+  }
   if (tm.id === gameState.userTeamId) {
     gameState.capSpent = Number(((gameState.capSpent || 0) + cost).toFixed(1));
     if (gameState.weekend) {
@@ -1393,6 +1396,9 @@ function finishCurrentQualiStage() {
         seriousError: !!pMap[g.driverId]?.seriousError
       })), trackNow);
       generatePostSessionPress('quali', { gridOrder: fullGrid });
+      if (typeof recordTelemetryQualiSession === 'function') {
+        recordTelemetryQualiSession(q);
+      }
       q.events.unshift(`🏁 Fine Q3! Pole Position per ${fullGrid[0]?.name} (P1 al via).`);
     } else {
       pushMediaQuote('Stampa Sprint', `Sprint Pole a ${CALENDAR_2026[gameState.round - 1]?.name || ''} per ${fullGrid[0]?.name} (${formatLapTime(fullGrid[0]?.bestLap)})!`);
@@ -2968,6 +2974,10 @@ function finalizeRaceResults() {
     seriousError: row.seriousError,
     dsqCompoundRule: row.dsqCompoundRule
   })), track);
+
+  if (typeof recordTelemetryRaceSession === 'function') {
+    recordTelemetryRaceSession(race, classification);
+  }
 
   userTeam.budget = Number((userTeam.budget + gpIncome).toFixed(1));
   gameState.teams.forEach(t => {

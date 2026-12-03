@@ -783,6 +783,485 @@ function pushMarketHistory(type, text) {
   }
 }
 
+function createSeasonSnapshot(stateObj = gameState) {
+  if (!stateObj) return null;
+  const teamsSnap = {};
+  (stateObj.teams || []).forEach(t => {
+    const carAvg = Number((((t.aero || 80) + (t.pu || 80) + (t.chassis || 80)) / 3).toFixed(1));
+    teamsSnap[t.id] = {
+      id: t.id,
+      name: t.name,
+      short: t.short,
+      color: t.color,
+      carAvg,
+      aero: Number((t.aero || 80).toFixed(1)),
+      chassis: Number((t.chassis || 80).toFixed(1)),
+      pu: Number((t.pu || 80).toFixed(1)),
+      rel: Number((t.rel || 80).toFixed(1)),
+      budget: Number((t.budget || 0).toFixed(1))
+    };
+  });
+
+  const driversSnap = {};
+  const captureDriver = (d) => {
+    const tm = d.teamId ? (stateObj.teams || []).find(t => t.id === d.teamId) : null;
+    driversSnap[d.id] = {
+      id: d.id,
+      name: d.name,
+      code: d.code,
+      teamId: d.teamId || null,
+      teamName: tm ? tm.name : 'Svincolato',
+      teamShort: tm ? tm.short : 'FREE',
+      age: Number(d.age || 25),
+      ovr: Number(d.ovr || 80),
+      ovrFloat: Number((d.ovrFloat ?? d.ovr ?? 80).toFixed(2)),
+      morale: Number(d.morale ?? d.mood ?? 65)
+    };
+  };
+  (stateObj.drivers || []).forEach(captureDriver);
+  (stateObj.freeAgents || []).forEach(captureDriver);
+
+  return {
+    season: stateObj.season || 2026,
+    roundStart: stateObj.round || 1,
+    capturedDate: stateObj.currentDate || '2026-02-23',
+    teams: teamsSnap,
+    drivers: driversSnap
+  };
+}
+
+function createEmptyTeamTelemetryEntry() {
+  return {
+    upgrades: { minor: 0, standard: 0, major: 0 },
+    upgradeSpend: 0,
+    crashRetirements: 0,
+    mechRetirements: 0,
+    crashRepairCost: 0,
+    q1: 0,
+    q2: 0,
+    q3: 0,
+    qualiPositions: [],
+    racePositions: []
+  };
+}
+
+function createEmptyDriverTelemetryEntry() {
+  return {
+    qualiPositions: [],
+    racePositions: [],
+    crashRetirements: 0,
+    mechRetirements: 0
+  };
+}
+
+function createEmptySeasonTelemetry(stateObj = gameState) {
+  const teams = {};
+  const drivers = {};
+  (stateObj?.teams || []).forEach(t => {
+    teams[t.id] = createEmptyTeamTelemetryEntry();
+  });
+  (stateObj?.drivers || []).forEach(d => {
+    drivers[d.id] = createEmptyDriverTelemetryEntry();
+  });
+  (stateObj?.freeAgents || []).forEach(fa => {
+    drivers[fa.id] = createEmptyDriverTelemetryEntry();
+  });
+  return {
+    season: stateObj?.season || 2026,
+    teams,
+    drivers,
+    playerLog: {
+      upgrades: [],
+      damagesAndPsych: [],
+      nextSeasonResearch: []
+    }
+  };
+}
+
+function ensureSeasonTelemetryBucket(teamId = null, driverId = null) {
+  if (!gameState) return null;
+  if (!gameState.seasonTelemetry || gameState.seasonTelemetry.season !== gameState.season) {
+    gameState.seasonTelemetry = createEmptySeasonTelemetry(gameState);
+  }
+  const tel = gameState.seasonTelemetry;
+  tel.teams = tel.teams || {};
+  tel.drivers = tel.drivers || {};
+  tel.playerLog = tel.playerLog || { upgrades: [], damagesAndPsych: [], nextSeasonResearch: [] };
+  tel.playerLog.upgrades = tel.playerLog.upgrades || [];
+  tel.playerLog.damagesAndPsych = tel.playerLog.damagesAndPsych || [];
+  tel.playerLog.nextSeasonResearch = tel.playerLog.nextSeasonResearch || [];
+
+  if (teamId && !tel.teams[teamId]) {
+    tel.teams[teamId] = createEmptyTeamTelemetryEntry();
+  }
+  if (driverId && !tel.drivers[driverId]) {
+    tel.drivers[driverId] = createEmptyDriverTelemetryEntry();
+  }
+  return tel;
+}
+
+function ensureTelemetrySnapshotEntries() {
+  if (!gameState) return;
+  if (!gameState.seasonSnapshot || !gameState.seasonSnapshot.teams || !gameState.seasonSnapshot.drivers) {
+    gameState.seasonSnapshot = createSeasonSnapshot(gameState);
+  } else {
+    (gameState.teams || []).forEach(t => {
+      if (!gameState.seasonSnapshot.teams[t.id]) {
+        const carAvg = Number((((t.aero || 80) + (t.pu || 80) + (t.chassis || 80)) / 3).toFixed(1));
+        gameState.seasonSnapshot.teams[t.id] = {
+          id: t.id, name: t.name, short: t.short, color: t.color,
+          carAvg, aero: t.aero, chassis: t.chassis, pu: t.pu, rel: t.rel, budget: t.budget
+        };
+      }
+    });
+    const ensureDrvSnap = (d) => {
+      if (!gameState.seasonSnapshot.drivers[d.id]) {
+        const tm = d.teamId ? (gameState.teams || []).find(t => t.id === d.teamId) : null;
+        gameState.seasonSnapshot.drivers[d.id] = {
+          id: d.id, name: d.name, code: d.code,
+          teamId: d.teamId || null,
+          teamName: tm ? tm.name : 'Svincolato',
+          teamShort: tm ? tm.short : 'FREE',
+          age: Number(d.age || 25),
+          ovr: Number(d.ovr || 80),
+          ovrFloat: Number((d.ovrFloat ?? d.ovr ?? 80).toFixed(2)),
+          morale: Number(d.morale ?? d.mood ?? 65)
+        };
+      }
+    };
+    (gameState.drivers || []).forEach(ensureDrvSnap);
+    (gameState.freeAgents || []).forEach(ensureDrvSnap);
+  }
+  ensureSeasonTelemetryBucket();
+}
+
+function resetSeasonSnapshotAndTelemetry() {
+  if (!gameState) return;
+  gameState.seasonSnapshot = createSeasonSnapshot(gameState);
+  gameState.seasonTelemetry = createEmptySeasonTelemetry(gameState);
+}
+
+function recordTelemetryUpgradeStarted(teamId, tierKey, cost) {
+  if (!gameState || !teamId) return;
+  const tel = ensureSeasonTelemetryBucket(teamId);
+  const bucket = tel?.teams?.[teamId];
+  if (!bucket) return;
+  bucket.upgradeSpend = Number(((bucket.upgradeSpend || 0) + Number(cost || 0)).toFixed(1));
+}
+
+function recordTelemetryUpgradeRefund(teamId, refundAmount) {
+  if (!gameState || !teamId) return;
+  const tel = ensureSeasonTelemetryBucket(teamId);
+  const bucket = tel?.teams?.[teamId];
+  if (!bucket) return;
+  bucket.upgradeSpend = Math.max(0, Number(((bucket.upgradeSpend || 0) - Number(refundAmount || 0)).toFixed(1)));
+}
+
+function recordTelemetryUpgradeCompleted(teamId, tierKey, area, targetCar, deliveredGain, cost, corrFlaw = false) {
+  if (!gameState || !teamId) return;
+  const tel = ensureSeasonTelemetryBucket(teamId);
+  const bucket = tel?.teams?.[teamId];
+  if (!bucket) return;
+  const normTier = (tierKey === 'major' || tierKey === 'standard' || tierKey === 'minor') ? tierKey : 'minor';
+  bucket.upgrades = bucket.upgrades || { minor: 0, standard: 0, major: 0 };
+  bucket.upgrades[normTier] = (bucket.upgrades[normTier] || 0) + 1;
+
+  if (teamId === gameState.userTeamId) {
+    const tierNames = { minor: 'Piccolo', standard: 'Medio', major: 'Maggiore' };
+    const areaNames = { aero: 'Aerodinamica', pu: 'Power Unit', chassis: 'Telaio' };
+    const carTxt = targetCar === 1 ? 'Auto #1' : (targetCar === 2 ? 'Auto #2' : 'Entrambe');
+    tel.playerLog.upgrades.push({
+      round: gameState.round || 1,
+      date: gameState.currentDate || '',
+      area: areaNames[area] || String(area || '').toUpperCase(),
+      tierLabel: tierNames[normTier] || normTier,
+      targetCar: carTxt,
+      gain: Number(deliveredGain || 0),
+      cost: Number(cost || 0),
+      corrFlaw: !!corrFlaw
+    });
+  }
+}
+
+function recordTelemetryDirectGarageUpgrade(teamId, areaLabel, cost, targetCarLabel, note) {
+  if (!gameState || !teamId) return;
+  const tel = ensureSeasonTelemetryBucket(teamId);
+  const bucket = tel?.teams?.[teamId];
+  if (!bucket) return;
+  bucket.upgradeSpend = Number(((bucket.upgradeSpend || 0) + Number(cost || 0)).toFixed(1));
+  bucket.upgrades.minor = (bucket.upgrades.minor || 0) + 1;
+  if (teamId === gameState.userTeamId) {
+    tel.playerLog.upgrades.push({
+      round: gameState.round || 1,
+      date: gameState.currentDate || '',
+      area: areaLabel,
+      tierLabel: 'Garage/Affinamento',
+      targetCar: targetCarLabel || 'Garage',
+      gain: note || '-',
+      cost: Number(cost || 0),
+      corrFlaw: false
+    });
+  }
+}
+
+function recordTelemetryCrashCost(teamId, driver, sessionLabel, reason, cost) {
+  if (!gameState || !teamId || !cost) return;
+  const tel = ensureSeasonTelemetryBucket(teamId, driver?.id || null);
+  const bucket = tel?.teams?.[teamId];
+  if (bucket) {
+    bucket.crashRepairCost = Number(((bucket.crashRepairCost || 0) + Number(cost || 0)).toFixed(1));
+  }
+  if (teamId === gameState.userTeamId && tel) {
+    tel.playerLog.damagesAndPsych.push({
+      kind: 'Danno Incidente',
+      round: gameState.round || 1,
+      date: gameState.currentDate || '',
+      label: `${driver?.code || 'TEAM'} (${sessionLabel} — ${reason})`,
+      cost: Number(cost || 0),
+      inCap: true
+    });
+  }
+}
+
+function recordTelemetryPsychCost(cost, label, driverCode = '') {
+  if (!gameState || !cost) return;
+  const tel = ensureSeasonTelemetryBucket(gameState.userTeamId);
+  if (!tel) return;
+  tel.playerLog.damagesAndPsych.push({
+    kind: 'Supporto Psicologico',
+    round: gameState.round || 1,
+    date: gameState.currentDate || '',
+    label: driverCode ? `${driverCode}: ${label}` : label,
+    cost: Number(cost || 0),
+    inCap: false
+  });
+}
+
+function recordTelemetryNextSeasonInvestment(amount) {
+  if (!gameState || !amount) return;
+  const tel = ensureSeasonTelemetryBucket(gameState.userTeamId);
+  if (!tel) return;
+  tel.playerLog.nextSeasonResearch.push({
+    round: gameState.round || 1,
+    date: gameState.currentDate || '',
+    cost: Number(amount || 0),
+    totalInvested: Number(gameState.nextSeasonResearchInvested || amount)
+  });
+}
+
+function recordTelemetryQualiSession(q) {
+  if (!gameState || !q || q.isSprint || q.telemetryRecorded) return;
+  q.telemetryRecorded = true;
+  const tel = ensureSeasonTelemetryBucket();
+  if (!tel) return;
+  const grid = Array.isArray(q.grid) ? q.grid : [];
+  const pMap = {};
+  (q.participants || []).forEach(p => { pMap[p.driverId] = p; });
+
+  grid.forEach(g => {
+    ensureSeasonTelemetryBucket(g.teamId, g.driverId);
+    const tBucket = tel.teams[g.teamId];
+    const dBucket = tel.drivers[g.driverId];
+    const pObj = pMap[g.driverId];
+    const elim = pObj?.eliminatedIn || null;
+
+    if (tBucket) {
+      tBucket.q1 = (tBucket.q1 || 0) + 1;
+      if (!elim || elim !== 'Q1') tBucket.q2 = (tBucket.q2 || 0) + 1;
+      if (!elim) tBucket.q3 = (tBucket.q3 || 0) + 1;
+      tBucket.qualiPositions.push(Number(g.qualPos));
+    }
+    if (dBucket) {
+      dBucket.qualiPositions.push(Number(g.qualPos));
+    }
+  });
+}
+
+function recordTelemetryRaceSession(race, classification) {
+  if (!gameState || !race || race.isSprint || race.telemetryRecorded) return;
+  race.telemetryRecorded = true;
+  const tel = ensureSeasonTelemetryBucket();
+  if (!tel) return;
+  const carMap = {};
+  (race.cars || []).forEach(c => { carMap[c.driverId] = c; });
+
+  (classification || []).forEach(row => {
+    ensureSeasonTelemetryBucket(row.teamId, row.driverId);
+    const tBucket = tel.teams[row.teamId];
+    const dBucket = tel.drivers[row.driverId];
+    const car = carMap[row.driverId];
+    if (typeof row.pos === 'number') {
+      if (tBucket) tBucket.racePositions.push(row.pos);
+      if (dBucket) dBucket.racePositions.push(row.pos);
+    }
+    if (row.retired) {
+      const isCrash = car?.retiredCause === 'crash' || !!row.accidentFault;
+      if (tBucket) {
+        if (isCrash) tBucket.crashRetirements = (tBucket.crashRetirements || 0) + 1;
+        else tBucket.mechRetirements = (tBucket.mechRetirements || 0) + 1;
+      }
+      if (dBucket) {
+        if (isCrash) dBucket.crashRetirements = (dBucket.crashRetirements || 0) + 1;
+        else dBucket.mechRetirements = (dBucket.mechRetirements || 0) + 1;
+      }
+    }
+  });
+}
+
+function buildTelemetryBalanceReportText(stateSrc = gameState) {
+  if (!stateSrc || !stateSrc.teams) return 'Nessuna carriera attiva disponibile per il report.';
+  const snap = stateSrc.seasonSnapshot || createSeasonSnapshot(stateSrc);
+  const tel = stateSrc.seasonTelemetry || createEmptySeasonTelemetry(stateSrc);
+  const userTeam = (stateSrc.teams || []).find(t => t.id === stateSrc.userTeamId) || stateSrc.teams[0];
+  const capLimit = Number((stateSrc.budgetCap || BUDGET_CAP_2026 || 200).toFixed(1));
+  const capSpent = Number((stateSrc.capSpent || 0).toFixed(1));
+  const capRem = Number((capLimit - capSpent).toFixed(1));
+  const capPct = capLimit > 0 ? Math.round((capSpent / capLimit) * 100) : 0;
+  const isWinter = !!stateSrc.offSeasonMarket?.active;
+  const totalRounds = typeof CALENDAR_2026 !== 'undefined' ? CALENDAR_2026.length : 24;
+
+  const avgArr = (arr) => {
+    if (!Array.isArray(arr) || !arr.length) return '--';
+    return (arr.reduce((s, v) => s + Number(v || 0), 0) / arr.length).toFixed(1);
+  };
+  const fmtDelta = (d) => {
+    const val = Number(d || 0);
+    if (Math.abs(val) < 0.05) return '0.0';
+    return `${val > 0 ? '+' : ''}${val.toFixed(1)}`;
+  };
+  const fmtIntDelta = (d) => {
+    const val = Math.round(Number(d || 0));
+    if (val === 0) return '0';
+    return `${val > 0 ? '+' : ''}${val}`;
+  };
+  const pad = (str, len) => String(str ?? '').slice(0, len).padEnd(len, ' ');
+
+  const lines = [];
+  lines.push('================================================================================');
+  lines.push(`FORMULA MANAGER ${stateSrc.season} — TELEMETRY & BALANCE REPORT`);
+  lines.push('================================================================================');
+  lines.push('');
+
+  // 1. RIEPILOGO GENERALE
+  lines.push('1. RIEPILOGO GENERALE');
+  lines.push('--------------------------------------------------------------------------------');
+  lines.push(`Stagione:            ${stateSrc.season}`);
+  lines.push(`Round Attuale:       ${isWinter ? `Fine Stagione (${totalRounds}/${totalRounds} GP — Finestra Invernale)` : `Round ${stateSrc.round || 1}/${totalRounds}`}`);
+  lines.push(`Data Carriera:       ${stateSrc.currentDate || '-'}`);
+  lines.push(`Team Giocatore:      ${userTeam?.name || '-'}`);
+  lines.push(`Budget Residuo:      €${Number(userTeam?.budget || 0).toFixed(1)}M`);
+  lines.push(`Budget Cap FIA:      €${capSpent.toFixed(1)}M / €${capLimit.toFixed(1)}M (${capPct}% usato · Residuo €${capRem.toFixed(1)}M)`);
+  lines.push('');
+
+  // 2. CONFRONTO AUTO (INIZIO VS ATTUALE)
+  lines.push('2. CONFRONTO AUTO (INIZIO VS ATTUALE)');
+  lines.push('--------------------------------------------------------------------------------');
+  lines.push(`${pad('Team', 28)} | ${pad('Auto Ini->Att (Delta)', 21)} | ${pad('Reparti (Ae/Te/PU/Af)', 22)} | ${pad('Upg P/M/G', 9)} | Spesa`);
+  lines.push('--------------------------------------------------------------------------------');
+
+  const sortedByPerf = [...(stateSrc.teams || [])].sort((a, b) => ((b.aero + b.pu + b.chassis) / 3) - ((a.aero + a.pu + a.chassis) / 3));
+  sortedByPerf.forEach(t => {
+    const sTm = snap?.teams?.[t.id] || {};
+    const tTel = tel?.teams?.[t.id] || createEmptyTeamTelemetryEntry();
+    const curAvg = Number((((t.aero || 80) + (t.pu || 80) + (t.chassis || 80)) / 3).toFixed(1));
+    const iniAvg = Number((sTm.carAvg ?? curAvg).toFixed(1));
+    const dAvg = curAvg - iniAvg;
+    const tag = t.id === stateSrc.userTeamId ? ' *' : '';
+    const autoCol = `${iniAvg.toFixed(1)}->${curAvg.toFixed(1)} (${fmtDelta(dAvg)})`;
+    const repCol = `${Number(t.aero).toFixed(1)}/${Number(t.chassis).toFixed(1)}/${Number(t.pu).toFixed(1)}/${Number(t.rel).toFixed(1)}`;
+    const upg = tTel.upgrades || { minor: 0, standard: 0, major: 0 };
+    const upgCol = `${upg.minor || 0}/${upg.standard || 0}/${upg.major || 0}`;
+    const spendCol = `€${Number(tTel.upgradeSpend || 0).toFixed(1)}M`;
+    lines.push(`${pad(t.name + tag, 28)} | ${pad(autoCol, 21)} | ${pad(repCol, 22)} | ${pad(upgCol, 9)} | ${spendCol}`);
+  });
+  lines.push('');
+
+  // 3. CLASSIFICA COSTRUTTORI E PERFORMANCE MEDIA
+  lines.push('3. CLASSIFICA COSTRUTTORI E PERFORMANCE MEDIA');
+  lines.push('--------------------------------------------------------------------------------');
+  lines.push(`${pad('Pos', 3)} | ${pad('Team', 27)} | ${pad('Pt', 4)} | ${pad('Vit', 3)} | ${pad('Pod', 3)} | ${pad('Q1/Q2/Q3', 8)} | ${pad('Med.Q', 5)} | ${pad('Med.G', 5)} | Ritiri (Inc/Mec) | Danni`);
+  lines.push('--------------------------------------------------------------------------------');
+
+  const sortedTeamsStand = [...(stateSrc.teams || [])].sort((a, b) => (b.points || 0) - (a.points || 0) || (b.wins || 0) - (a.wins || 0));
+  sortedTeamsStand.forEach((t, idx) => {
+    const tTel = tel?.teams?.[t.id] || createEmptyTeamTelemetryEntry();
+    const tag = t.id === stateSrc.userTeamId ? ' *' : '';
+    const qCounts = `${tTel.q1 || 0}/${tTel.q2 || 0}/${tTel.q3 || 0}`;
+    const avgQ = avgArr(tTel.qualiPositions);
+    const avgR = avgArr(tTel.racePositions);
+    const totRit = (tTel.crashRetirements || 0) + (tTel.mechRetirements || 0);
+    const ritTxt = `${totRit} (${tTel.crashRetirements || 0}/${tTel.mechRetirements || 0})`;
+    const dmgTxt = `€${Number(tTel.crashRepairCost || 0).toFixed(1)}M`;
+    lines.push(`${pad(`P${idx + 1}`, 3)} | ${pad(t.name + tag, 27)} | ${pad(t.points || 0, 4)} | ${pad(t.wins || 0, 3)} | ${pad(t.podiums || 0, 3)} | ${pad(qCounts, 8)} | ${pad(avgQ, 5)} | ${pad(avgR, 5)} | ${pad(ritTxt, 16)} | ${dmgTxt}`);
+  });
+  lines.push('');
+
+  // 4. CONFRONTO PILOTI (INIZIO VS ATTUALE)
+  lines.push('4. CONFRONTO PILOTI (INIZIO VS ATTUALE)');
+  lines.push('--------------------------------------------------------------------------------');
+  lines.push(`${pad('Pilota', 22)} | ${pad('Team', 14)} | ${pad('Età', 3)} | ${pad('OVR Ini->Att', 13)} | ${pad('Morale Ini->Att', 15)} | ${pad('Pt', 4)} | ${pad('V/P', 5)} | ${pad('MedQ', 5)} | MedG`);
+  lines.push('--------------------------------------------------------------------------------');
+
+  const activeDrivers = [...(stateSrc.drivers || [])].filter(d => d.teamId).sort((a, b) => (b.points || 0) - (a.points || 0) || (b.wins || 0) - (a.wins || 0) || (b.ovr || 0) - (a.ovr || 0));
+  activeDrivers.forEach(d => {
+    const tm = (stateSrc.teams || []).find(t => t.id === d.teamId);
+    const sDrv = snap?.drivers?.[d.id] || {};
+    const dTel = tel?.drivers?.[d.id] || createEmptyDriverTelemetryEntry();
+    const iniOvr = Number(sDrv.ovr ?? d.ovr ?? 80);
+    const curOvr = Number(d.ovr ?? 80);
+    const ovrTxt = `${iniOvr}->${curOvr} (${fmtIntDelta(curOvr - iniOvr)})`;
+    const iniMor = Number(sDrv.morale ?? d.morale ?? d.mood ?? 65);
+    const curMor = Number(d.morale ?? d.mood ?? 65);
+    const morTxt = `${iniMor}%->${curMor}%`;
+    const vpTxt = `${d.wins || 0}/${d.podiums || 0}`;
+    const avgQ = avgArr(dTel.qualiPositions);
+    const avgR = avgArr(dTel.racePositions);
+    const userMark = d.teamId === stateSrc.userTeamId ? '*' : '';
+    lines.push(`${pad(d.name + userMark, 22)} | ${pad(tm?.short || '-', 14)} | ${pad(d.age || 25, 3)} | ${pad(ovrTxt, 13)} | ${pad(morTxt, 15)} | ${pad(d.points || 0, 4)} | ${pad(vpTxt, 5)} | ${pad(avgQ, 5)} | ${avgR}`);
+  });
+  lines.push('');
+
+  // 5. DETTAGLIO TEAM GIOCATORE
+  lines.push(`5. DETTAGLIO TEAM GIOCATORE (${userTeam?.name || '-'})`);
+  lines.push('--------------------------------------------------------------------------------');
+  const pLog = tel?.playerLog || { upgrades: [], damagesAndPsych: [], nextSeasonResearch: [] };
+
+  lines.push('[Aggiornamenti Sviluppati in Ordine Cronologico]');
+  if (!pLog.upgrades || pLog.upgrades.length === 0) {
+    lines.push('  - Nessun aggiornamento ancora completato in fabbrica.');
+  } else {
+    pLog.upgrades.forEach((u, i) => {
+      const flawNote = u.corrFlaw ? ' [CORRELAZIONE RIDOTTA]' : '';
+      const gainStr = typeof u.gain === 'number' ? `+${u.gain}` : String(u.gain || '-');
+      lines.push(`  ${i + 1}. R${u.round} (${u.date || '-'}) · ${u.tierLabel} · ${u.area} · ${u.targetCar} · Resa ${gainStr} · €${Number(u.cost || 0).toFixed(1)}M${flawNote}`);
+    });
+  }
+  lines.push('');
+
+  lines.push('[Spese Riparazione Incidenti & Supporto Psicologico]');
+  if (!pLog.damagesAndPsych || pLog.damagesAndPsych.length === 0) {
+    lines.push('  - Nessuna spesa extra per incidenti o supporto psicologico registrata.');
+  } else {
+    pLog.damagesAndPsych.forEach((item, i) => {
+      const capTag = item.inCap ? 'Cap+Cassa' : 'Fuori Cap';
+      lines.push(`  ${i + 1}. R${item.round} (${item.date || '-'}) · ${item.kind}: ${item.label} · -€${Number(item.cost || 0).toFixed(1)}M (${capTag})`);
+    });
+  }
+  lines.push('');
+
+  lines.push('[Investimenti Ricerca & Sviluppo Prossima Stagione]');
+  if (!pLog.nextSeasonResearch || pLog.nextSeasonResearch.length === 0) {
+    lines.push(`  - Nessun investimento effettuato (Totale accumulato: €${Number(stateSrc.nextSeasonResearchInvested || 0).toFixed(1)}M).`);
+  } else {
+    pLog.nextSeasonResearch.forEach((inv, i) => {
+      lines.push(`  ${i + 1}. R${inv.round} (${inv.date || '-'}) · Investimento +€${Number(inv.cost || 0).toFixed(1)}M (Totale cumulativo: €${Number(inv.totalInvested || 0).toFixed(1)}M)`);
+    });
+  }
+  lines.push('');
+  lines.push('================================================================================');
+  return lines.join('\n');
+}
+
 function ensureMarketAndAiDefaults() {
   if (!gameState) return;
   if (typeof gameState.capSpent !== 'number') gameState.capSpent = 0.0;
@@ -792,6 +1271,9 @@ function ensureMarketAndAiDefaults() {
   if (!Array.isArray(gameState.preAgreements)) gameState.preAgreements = [];
   if (typeof gameState.offSeasonMarket === 'undefined') gameState.offSeasonMarket = null;
   if (!Array.isArray(gameState.hallOfFame)) gameState.hallOfFame = [];
+  if (!gameState.archivedSeasonReports || typeof gameState.archivedSeasonReports !== 'object') {
+    gameState.archivedSeasonReports = {};
+  }
   if (typeof gameState.marketReplaceSeat !== 'number') gameState.marketReplaceSeat = 1;
   if (!gameState.marketTabSection) gameState.marketTabSection = 'grid';
   if (typeof gameState.lastAiSillySeasonRound !== 'number') gameState.lastAiSillySeasonRound = 0;
@@ -854,6 +1336,8 @@ function ensureMarketAndAiDefaults() {
     initDriverDefaults(fa);
     return true;
   });
+
+  ensureTelemetrySnapshotEntries();
 }
 
 function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
@@ -964,6 +1448,7 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     pendingUpgradeConfirm: null,
     completedRounds: [],
     hallOfFame: [],
+    archivedSeasonReports: {},
     unreadUpgradesCount: 0,
     unreadMarketCount: 0,
     lastExtraActivityDate: null,
@@ -982,6 +1467,9 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     ],
     weekend: initWeekendState(1, selectedTeamId, drivers)
   };
+
+  state.seasonSnapshot = createSeasonSnapshot(state);
+  state.seasonTelemetry = createEmptySeasonTelemetry(state);
 
   gameState = state;
   window.gameState = gameState;

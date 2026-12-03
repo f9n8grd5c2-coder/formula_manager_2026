@@ -1123,9 +1123,22 @@ function renderStandingsView() {
   const sortedDrivers = [...gameState.drivers].filter(d => d.teamId).sort((a, b) => (b.points || 0) - (a.points || 0) || (b.wins || 0) - (a.wins || 0) || b.ovr - a.ovr);
   const sortedTeams = [...gameState.teams].sort((a, b) => (b.points || 0) - (a.points || 0) || (b.wins || 0) - (a.wins || 0));
   const hof = gameState.hallOfFame || [];
+  const defaultExportSeason = gameState.offSeasonMarket?.active && gameState.archivedSeasonReports?.[gameState.offSeasonMarket.seasonEnding || gameState.season]
+    ? (gameState.offSeasonMarket.seasonEnding || gameState.season)
+    : gameState.season;
 
   return `
     <div class="p-4 space-y-4 pb-6">
+      <div class="bg-f1card border border-f1border rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-xs font-extrabold text-white">Classifiche & Telemetria Stagione ${gameState.season}</div>
+          <div class="text-[10px] text-slate-400 truncate">Analisi completa bilancio scuderie, piloti e sviluppi</div>
+        </div>
+        <button type="button" onclick="exportTelemetryReport(${defaultExportSeason})" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 transition">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"/></svg>
+          <span>Esporta Dati</span>
+        </button>
+      </div>
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
         <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2">
           <h2 class="text-sm font-black uppercase tracking-wider text-amber-300">Classifica Costruttori ${gameState.season}</h2>
@@ -2623,6 +2636,15 @@ function renderActiveModal() {
               `;
             }).join('')}
           </div>
+          ${gameState ? `
+            <div class="pt-2 border-t border-f1border/70 flex items-center justify-between gap-2">
+              <div class="text-[11px] text-slate-400">Report bilanciamento & carriera</div>
+              <button type="button" onclick="exportTelemetryReport()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"/></svg>
+                <span>Esporta Dati</span>
+              </button>
+            </div>
+          ` : ''}
         </div>
       </div>
     `;
@@ -2917,7 +2939,154 @@ function renderActiveModal() {
     `;
   }
 
+  if (uiModal.type === 'telemetry_report' && gameState) {
+    const targetSeason = Number(uiModal.season || gameState.season);
+    const archivedYears = Object.keys(gameState.archivedSeasonReports || {}).map(Number).filter(n => !isNaN(n)).sort((a, b) => b - a);
+    const seasonOptions = Array.from(new Set([gameState.season, ...archivedYears])).sort((a, b) => b - a);
+    const reportText = uiModal.reportText || getTelemetryReportTextForSeason(targetSeason);
+    const fileName = `telemetry_stagione_${targetSeason}.txt`;
+
+    return `
+      <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4" onclick="closeModal()">
+        <div class="bg-f1card border border-f1border rounded-2xl p-4 sm:p-5 max-w-2xl w-full space-y-3 shadow-2xl" onclick="event.stopPropagation()">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-[10px] font-black uppercase tracking-wider text-sky-300">Telemetry & Balance Report</div>
+              <h3 class="text-base font-extrabold text-white truncate">Report Stagione ${targetSeason}</h3>
+            </div>
+            <button type="button" onclick="closeModal()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300 shrink-0">Chiudi</button>
+          </div>
+
+          ${seasonOptions.length > 1 ? `
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-[10px] font-bold uppercase text-slate-400 mr-1">Stagione:</span>
+              ${seasonOptions.map(yr => `
+                <button type="button" onclick="selectTelemetryReportSeason(${yr})" class="px-2.5 py-1 rounded-lg text-[11px] font-mono-num font-bold border ${yr === targetSeason ? 'bg-sky-600/30 border-sky-400 text-sky-200' : 'bg-f1bg border-f1border text-slate-300'}">
+                  ${yr}${yr === gameState.season ? ' (Attuale)' : ' (Archivio)'}
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          <textarea id="fm-telemetry-textarea" readonly rows="15" class="w-full bg-f1bg border border-f1border rounded-xl p-3 text-[10px] sm:text-[11px] font-mono-num text-slate-200 leading-relaxed focus:outline-none select-all">${escapeHtmlSimple(reportText)}</textarea>
+
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="copyTelemetryReportToClipboard()" class="py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5">
+              <span>📋</span>
+              <span>Copia Report</span>
+            </button>
+            <button type="button" onclick="downloadTelemetryReportTxt(${targetSeason})" class="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5">
+              <span>💾</span>
+              <span>Scarica .txt</span>
+            </button>
+          </div>
+          <div class="text-[10px] text-slate-400 text-center font-mono-num">${fileName} · Compatibile PC e iOS Safari (usa "Copia Report" su mobile se il download viene bloccato)</div>
+        </div>
+      </div>
+    `;
+  }
+
   return '';
+}
+
+function escapeHtmlSimple(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function getTelemetryReportTextForSeason(seasonNum) {
+  if (!gameState) return '';
+  const yr = Number(seasonNum || gameState.season);
+  const hasArchived = gameState.archivedSeasonReports && gameState.archivedSeasonReports[yr];
+  if (hasArchived && (yr !== gameState.season || gameState.offSeasonMarket?.active)) {
+    return gameState.archivedSeasonReports[yr];
+  }
+  return typeof buildTelemetryBalanceReportText === 'function' ? buildTelemetryBalanceReportText(gameState) : '';
+}
+
+function triggerTelemetryTxtDownload(seasonNum, reportText) {
+  try {
+    const fileName = `telemetry_stagione_${seasonNum}.txt`;
+    const blob = new Blob([reportText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 300);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function exportTelemetryReport(preferredSeason = null, autoDownload = true) {
+  if (!gameState) return;
+  ensureMarketAndAiDefaults();
+  const winterEnding = gameState.offSeasonMarket?.active
+    ? (gameState.offSeasonMarket.seasonEnding || gameState.season)
+    : null;
+  const targetSeason = Number(
+    preferredSeason ||
+    (winterEnding && gameState.archivedSeasonReports?.[winterEnding] ? winterEnding : gameState.season)
+  );
+  const reportText = getTelemetryReportTextForSeason(targetSeason);
+  if (autoDownload) {
+    triggerTelemetryTxtDownload(targetSeason, reportText);
+  }
+  openModal('telemetry_report', { season: targetSeason, reportText });
+}
+
+function selectTelemetryReportSeason(seasonNum) {
+  if (!gameState) return;
+  const targetSeason = Number(seasonNum || gameState.season);
+  const reportText = getTelemetryReportTextForSeason(targetSeason);
+  openModal('telemetry_report', { season: targetSeason, reportText });
+}
+
+function downloadTelemetryReportTxt(seasonNum = null) {
+  if (!gameState) return;
+  const targetSeason = Number(seasonNum || uiModal?.season || gameState.season);
+  const reportText = getTelemetryReportTextForSeason(targetSeason);
+  const ok = triggerTelemetryTxtDownload(targetSeason, reportText);
+  showToast(ok ? `Report telemetry_stagione_${targetSeason}.txt esportato!` : 'Usa "Copia Report" per salvare il testo.', ok ? 'success' : 'info');
+}
+
+function copyTelemetryReportToClipboard() {
+  const ta = document.getElementById('fm-telemetry-textarea');
+  const txt = ta ? ta.value : (uiModal?.reportText || '');
+  if (!txt) return;
+
+  const fallbackCopy = () => {
+    try {
+      if (ta) {
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, txt.length);
+      }
+      const copied = document.execCommand('copy');
+      showToast(copied ? 'Report copiato negli appunti!' : 'Seleziona il testo nel riquadro per copiarlo.', copied ? 'success' : 'info');
+    } catch (e) {
+      showToast('Seleziona il testo nel riquadro per copiarlo manualmente.', 'info');
+    }
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(txt).then(() => {
+      showToast('Report copiato negli appunti!', 'success');
+    }).catch(() => {
+      fallbackCopy();
+    });
+  } else {
+    fallbackCopy();
+  }
 }
 
 function renderApp() {
