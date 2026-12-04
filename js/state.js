@@ -270,10 +270,10 @@ function getMoodMeta(moodValue) {
       color: 'text-emerald-400',
       barColor: 'bg-emerald-400',
       bg: 'bg-emerald-950/50 border-emerald-500/40',
-      perfBonus: 1.5,
+      perfBonus: 0.5,
       errorRiskAdd: 0.0,
-      paceDelta: -0.68,
-      degMult: 0.92
+      paceDelta: -0.22,
+      degMult: 0.97
     };
   }
   if (val >= 70) {
@@ -283,10 +283,10 @@ function getMoodMeta(moodValue) {
       color: 'text-sky-300',
       barColor: 'bg-sky-400',
       bg: 'bg-sky-950/40 border-sky-500/35',
-      perfBonus: 0.7,
+      perfBonus: 0.25,
       errorRiskAdd: 0.0,
-      paceDelta: -0.32,
-      degMult: 0.96
+      paceDelta: -0.11,
+      degMult: 0.99
     };
   }
   if (val >= 45) {
@@ -309,10 +309,10 @@ function getMoodMeta(moodValue) {
       color: 'text-amber-300',
       barColor: 'bg-amber-400',
       bg: 'bg-amber-950/50 border-amber-500/40',
-      perfBonus: -0.8,
+      perfBonus: -0.4,
       errorRiskAdd: 0.15,
-      paceDelta: 0.36,
-      degMult: 1.06
+      paceDelta: 0.18,
+      degMult: 1.03
     };
   }
   return {
@@ -321,10 +321,10 @@ function getMoodMeta(moodValue) {
     color: 'text-red-400',
     barColor: 'bg-red-500',
     bg: 'bg-red-950/60 border-red-500/45',
-    perfBonus: -1.8,
+    perfBonus: -0.9,
     errorRiskAdd: 0.30,
-    paceDelta: 0.82,
-    degMult: 1.12
+    paceDelta: 0.40,
+    degMult: 1.06
   };
 }
 

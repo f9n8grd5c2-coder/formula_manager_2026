@@ -288,6 +288,8 @@ function setTrainingTargetDriver(driverId) {
 
 function applyDriverExactOvrDelta(driver, delta) {
   if (!driver || !delta) return 0;
+  const age = driver.age || 25;
+  if (delta > 0 && age >= 31) return 0;
   const oldInt = Math.round(driver.ovr || 80);
   const maxCap = Math.max(oldInt, driver.potential || oldInt, 99);
   const currentFloat = typeof driver.ovrFloat === 'number' ? driver.ovrFloat : oldInt;
@@ -352,7 +354,7 @@ function setDriverWeeklyFocus(driverId, focusId) {
 
   if (focusId === 'physical') {
     const effMult = moraleNow < 40 ? 0.90 : 1.0;
-    const xpAmt = Math.round(18 * effMult);
+    const xpAmt = Math.round(7 * effMult);
     awardDriverTrainingXp(drv, 'cons', xpAmt);
     drv.fatigue = Math.min(100, Math.max(0, (drv.fatigue ?? 15) + opt.fatigueDelta));
     drv.trainingBoost = (drv.trainingBoost || 0) + 3;
@@ -363,13 +365,16 @@ function setDriverWeeklyFocus(driverId, focusId) {
     drv.fatigue = Math.min(100, Math.max(0, (drv.fatigue ?? 15) + opt.fatigueDelta));
     if (hasRecentCarUpgrade()) {
       const cap = Math.max(drv.ovr, drv.potential || drv.ovr);
-      if ((drv.ovrFloat ?? drv.ovr) < cap) {
-        applyDriverExactOvrDelta(drv, 0.15);
+      const drvAge = drv.age || 25;
+      const simOvrGain = drvAge >= 31 ? 0 : (drvAge <= 23 ? 0.05 : 0.015);
+      if (simOvrGain > 0 && (drv.ovrFloat ?? drv.ovr) < cap) {
+        applyDriverExactOvrDelta(drv, simOvrGain);
       }
-      awardDriverTrainingXp(drv, 'pace', 14);
+      awardDriverTrainingXp(drv, 'pace', drvAge >= 31 ? 4 : 6);
       adjustDriverMood(drv.id, 3, 'Sessione simulatore con nuovi sviluppi in fabbrica');
-      pushMediaQuote('Focus Settimanale', `${drv.name} testa gli ultimi aggiornamenti al simulatore: +0.15 crescita tecnica e +3% morale.`);
-      showToast(`🎮 ${drv.code}: Simulatore (+0.15 crescita tecnica, +3% morale, +10% fatica)!`, 'success');
+      const gainMsg = simOvrGain > 0 ? `+${simOvrGain.toFixed(2)} crescita tecnica e ` : '';
+      pushMediaQuote('Focus Settimanale', `${drv.name} testa gli ultimi aggiornamenti al simulatore: ${gainMsg}+3% morale.`);
+      showToast(`🎮 ${drv.code}: Simulatore (${gainMsg}+3% morale, +10% fatica)!`, 'success');
     } else {
       pushMediaQuote('Focus Settimanale', `${drv.name} svolge una sessione al simulatore senza nuovi componenti recenti (+10% fatica).`);
       showToast(`🎮 ${drv.code}: Simulatore completato (nessun upgrade recente: nessun bonus tecnico/morale).`, 'info');
@@ -397,13 +402,13 @@ function getDriverTrainingStatCap(driver, focus) {
 }
 
 function getDriverTrainingXpGain(driver) {
-  if (!driver) return 24;
+  if (!driver) return 8;
   const age = driver.age || 26;
-  const base = age <= 23 ? 34 : (age <= 30 ? 26 : (age <= 35 ? 20 : 16));
+  const base = age <= 23 ? 14 : (age <= 30 ? 7 : 5);
   const moraleVal = getDriverMorale(driver);
-  const moodBonus = moraleVal >= 70 ? 5 : (moraleVal < 45 ? -5 : 0);
-  const fatiguePen = (driver.fatigue ?? 15) >= 70 ? -8 : 0;
-  return Math.max(12, base + moodBonus + fatiguePen);
+  const moodBonus = moraleVal >= 75 ? 2 : (moraleVal < 45 ? -2 : 0);
+  const fatiguePen = (driver.fatigue ?? 15) >= 70 ? -3 : 0;
+  return Math.max(3, base + moodBonus + fatiguePen);
 }
 
 function awardDriverTrainingXp(driver, focus, xpGain) {
@@ -425,11 +430,16 @@ function awardDriverTrainingXp(driver, focus, xpGain) {
   if ((driver[focus] ?? driver.ovr ?? 80) >= cap) xp = 0;
   driver.trainingXp[focus] = xp;
 
-  if (leveledUp > 0) {
+  const age = driver.age || 26;
+  if (leveledUp > 0 && age < 31) {
     const avgAttr = Number((((driver.pace ?? driver.ovr) + (driver.cons ?? driver.ovr) + (driver.tyreMgmt ?? driver.ovr)) / 3).toFixed(2));
     const potCap = Math.max(driver.ovr, driver.potential || driver.ovr);
-    driver.ovrFloat = Math.min(potCap, Math.max(driver.ovrFloat ?? driver.ovr, avgAttr));
-    driver.ovr = Math.min(potCap, Math.max(driver.ovr, Math.round(driver.ovrFloat)));
+    const curFloat = typeof driver.ovrFloat === 'number' ? driver.ovrFloat : Number(driver.ovr || 80);
+    if (avgAttr > curFloat && curFloat < potCap) {
+      const stepPerLevel = age <= 23 ? 0.14 : 0.05;
+      driver.ovrFloat = Number(Math.min(potCap, Math.min(avgAttr, curFloat + leveledUp * stepPerLevel)).toFixed(2));
+      driver.ovr = Math.min(potCap, Math.max(driver.ovr, Math.round(driver.ovrFloat)));
+    }
   }
   return { xpGain, leveledUp, atCap: false };
 }
@@ -618,9 +628,11 @@ function runExtraActivity(kind) {
     uDrivers.forEach(d => {
       d.fatigue = Math.min(100, (d.fatigue ?? 15) + 10);
       adjustDriverMood(d.id, 4, 'Giornata di test privati in pista');
-      const isYoung = (d.age || 26) <= 23;
-      const pRes = awardDriverTrainingXp(d, 'pace', isYoung ? 52 : 38);
-      const tRes = awardDriverTrainingXp(d, 'tyreMgmt', isYoung ? 34 : 24);
+      const drvAge = d.age || 26;
+      const paceXp = drvAge <= 23 ? 18 : (drvAge <= 30 ? 10 : 6);
+      const tyreXp = drvAge <= 23 ? 12 : (drvAge <= 30 ? 7 : 4);
+      const pRes = awardDriverTrainingXp(d, 'pace', paceXp);
+      const tRes = awardDriverTrainingXp(d, 'tyreMgmt', tyreXp);
       if (pRes.leveledUp > 0) growthNotes.push(`${d.code} +1 Passo`);
       if (tRes.leveledUp > 0) growthNotes.push(`${d.code} +1 Gomme`);
     });

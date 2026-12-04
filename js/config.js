@@ -447,7 +447,7 @@ const WEEKLY_FOCUS_OPTIONS = {
     icon: '🎮',
     cost: 0,
     fatigueDelta: 10,
-    desc: '+0.15 crescita tecnica e +3% morale se l\'auto ha ricevuto sviluppi recenti (+10% fatica).'
+    desc: 'Affina assetto e +3% morale se l\'auto ha ricevuto sviluppi recenti (piccolo boost OVR solo under 31, +10% fatica).'
   },
   psych: {
     id: 'psych',

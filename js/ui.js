@@ -1497,21 +1497,20 @@ function renderFpPhase(w, track, uDrivers) {
       <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num">
         <span class="text-slate-400">Telemetria sbloccata:</span>
         <span class="${tel.setupDeltaSec <= 0 ? 'text-emerald-400' : 'text-amber-300'} font-bold">Setup ${tel.setupDeltaSec >= 0 ? '+' : ''}${tel.setupDeltaSec.toFixed(2)}s</span>
-        <span class="text-sky-300 font-bold">Quali ${tel.qualiDeltaSec.toFixed(2)}s</span>
-        <span class="text-sky-300 font-bold">Passo ${tel.raceDeltaSec.toFixed(2)}s</span>
-        <span class="${tel.tyreDegDeltaPct <= 0 ? 'text-emerald-300' : 'text-amber-300'} font-bold">Gomme ${tel.tyreDegDeltaPct > 0 ? '+' : ''}${tel.tyreDegDeltaPct}% usura</span>
+        <span class="text-sky-300 font-bold">Confidenza ${tel.conf ?? 35}%</span>
+        <span class="text-slate-300">Programmi: Q ${tel.qualiPct ?? 0}% · R ${tel.racePct ?? 0}% · G ${tel.tyrePct ?? 0}%</span>
       </div>
 
       <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/80 space-y-2">
         <div class="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
           <span>Programma Prove (${uDrivers[slot === 'd1' ? 0 : 1]?.code || 'Pilota'})</span>
-          <span class="text-slate-400">Effetto su Qualifica/Gara</span>
+          <span class="text-slate-400">Raccolta Dati & Setup</span>
         </div>
         <div class="grid grid-cols-3 gap-1.5">
           ${[
-            { id: 'quali', icon: '⏱️', label: 'Giro Secco', desc: 'Bonus Qualifica' },
-            { id: 'race', icon: '🏁', label: 'Passo Gara', desc: 'Ritmo Domenica' },
-            { id: 'tyre', icon: '🛞', label: 'Gest. Gomme', desc: '-Usura in Gara' }
+            { id: 'quali', icon: '⏱️', label: 'Giro Secco', desc: 'Dati Qualifica' },
+            { id: 'race', icon: '🏁', label: 'Passo Gara', desc: 'Dati Long Run' },
+            { id: 'tyre', icon: '🛞', label: 'Gest. Gomme', desc: 'Finestra Degrado' }
           ].map(pr => {
             const pct = setup?.programs?.[pr.id] ?? 0;
             const isSel = (setup?.plan || 'race') === pr.id;
