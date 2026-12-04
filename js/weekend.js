@@ -54,12 +54,45 @@ function initWeekendState(roundNum, userTeamId, drivers) {
     sprintWeatherPlan: null,
     race: null,
     results: null,
-    weekendCrashRepairs: []
+    weekendCrashRepairs: [],
+    aiSetupConf: {}
   };
+  ensureAiWeekendSetups(w, drivers);
   if (typeof gameState !== 'undefined' && gameState?.simPrepRound === roundNum && typeof applyCircuitSimPrepToFp === 'function') {
     applyCircuitSimPrepToFp(w, track);
   }
   return w;
+}
+
+function ensureAiWeekendSetups(w, driversList = null) {
+  if (!w) return {};
+  w.aiSetupConf = w.aiSetupConf || {};
+  const list = driversList || gameState?.drivers || [];
+  const teamsPool = gameState?.teams || (typeof INITIAL_TEAMS !== 'undefined' ? INITIAL_TEAMS : []);
+  list.forEach(d => {
+    if (!d || !d.teamId) return;
+    if (typeof w.aiSetupConf[d.id] !== 'number') {
+      const tm = teamsPool.find(t => t.id === d.teamId) || null;
+      const prestigeBoost = Math.max(0, ((tm?.prestige ?? 78) - 70) * 0.25);
+      const consBoost = Math.max(0, ((d.cons ?? 80) - 74) * 0.22);
+      const raw = 75 + prestigeBoost + consBoost + (Math.random() * 8.5);
+      w.aiSetupConf[d.id] = Math.max(75, Math.min(92, Math.round(raw)));
+    }
+  });
+  return w.aiSetupConf;
+}
+
+function getDriverWeekendSetupConf(driverId, wObj = null) {
+  const w = wObj || gameState?.weekend;
+  if (!w) return 82;
+  const uDrivers = typeof getUserDrivers === 'function' ? getUserDrivers() : [];
+  if (driverId && driverId === uDrivers[0]?.id) return w.fp?.d1?.confidence ?? 55;
+  if (driverId && driverId === uDrivers[1]?.id) return w.fp?.d2?.confidence ?? 55;
+  ensureAiWeekendSetups(w);
+  if (driverId && typeof w.aiSetupConf?.[driverId] === 'number') {
+    return w.aiSetupConf[driverId];
+  }
+  return 82;
 }
 
 function isWeatherPlanWetAtStart(plan, qualiIsWet = false) {
@@ -296,6 +329,13 @@ function evaluateSingleDriverFpRun(w, slotKey, drv) {
 function runFpStint() {
   const w = gameState.weekend;
   if (!w || w.phase !== 'fp') return;
+  if (typeof getWeekendSessionDateGate === 'function') {
+    const gate = getWeekendSessionDateGate(w);
+    if (gate.isLocked) {
+      showToast(`🔒 ${gate.sessionLabel} disponibile da ${gate.shortDateLabel}!`, 'danger');
+      return;
+    }
+  }
   const uDrivers = getUserDrivers();
 
   if ((w.fp.runsLeftInSession ?? 0) <= 0) {
@@ -316,26 +356,36 @@ function advanceFpSession() {
   const w = gameState.weekend;
   if (!w || w.phase !== 'fp') return;
   const maxSessions = w.hasSprint ? 1 : 3;
-  const { sat } = getRoundWeekendDates(gameState.round, gameState.season);
+  const { fri, sat } = getRoundWeekendDates(gameState.round, gameState.season);
+  const cur = gameState.currentDate || '2026-02-23';
 
   if (w.fp.session < maxSessions) {
+    if (cur < fri) {
+      showToast(`🔒 Prove Libere disponibili da ${formatShortDateIT(fri)}!`, 'danger');
+      return;
+    }
     w.fp.session += 1;
     w.fp.runsLeftInSession = 3;
 
-    // Weekend normale: dopo FP2 si passa al Sabato (FP3)
-    if (!w.hasSprint && w.fp.session === 3 && gameState.currentDate < sat) {
-      advanceSingleDay(true); // Porta al Sabato e aggiorna fatica/R&D
-      showToast(`📅 Sabato ${formatCareerDateIT(gameState.currentDate)}: si passa alle FP3!`, 'info');
+    if (!w.hasSprint && w.fp.session === 3 && cur < sat) {
+      showToast(`📅 FP3 pronta: disponibile da ${formatShortDateIT(sat)} (usa "Avanza al giorno della sessione").`, 'info');
     } else {
       showToast(`Passati a FP${w.fp.session}!`, 'info');
     }
   } else if (w.hasSprint) {
+    if (cur < fri) {
+      showToast(`🔒 Qualifica Sprint disponibile da ${formatShortDateIT(fri)}!`, 'danger');
+      return;
+    }
     initLiveQualifyingSession(true);
     showToast('Venerdì pomeriggio: via alle Qualifiche Sprint (SQ1)!', 'info');
   } else {
-    if (gameState.currentDate < sat) advanceSingleDay(true);
+    if (cur < sat) {
+      showToast(`🔒 FP3 e Qualifiche GP disponibili da ${formatShortDateIT(sat)}!`, 'danger');
+      return;
+    }
     initLiveQualifyingSession(false);
-    showToast(`Sabato ${formatCareerDateIT(gameState.currentDate)}: Qualifiche ufficiali Q1!`, 'info');
+    showToast(`Sabato ${formatCareerDateIT(cur)}: Qualifiche ufficiali Q1!`, 'info');
   }
   saveGame();
   renderApp();
@@ -347,7 +397,7 @@ function getFpTelemetryPreview(w, slotKey) {
     return { setupDeltaSec: 0, qualiDeltaSec: 0, raceDeltaSec: 0, tyreWearRedPct: 0, tyreDegDeltaPct: 0 };
   }
   const conf = setup.confidence ?? 35;
-  const confScore = ((conf - 50) / 50) * 1.4;
+  const confScore = ((conf - 50) / 50) * 1.15;
   const qualiPct = setup.programs?.quali ?? 0;
   const racePct = setup.programs?.race ?? 0;
   const tyrePct = setup.programs?.tyre ?? 0;
@@ -359,15 +409,15 @@ function getFpTelemetryPreview(w, slotKey) {
 
   return {
     conf,
-    setupDeltaSec: Number((-confScore * 0.14).toFixed(2)),
-    qualiDeltaSec: Number((-((qualiPct / 100) * 1.65) * 0.14).toFixed(2)),
-    raceDeltaSec: Number((-((racePct / 100) * 1.50) * 0.13).toFixed(2)),
+    setupDeltaSec: Number((-confScore * 0.175).toFixed(2)),
+    qualiDeltaSec: Number((-((qualiPct / 100) * 1.00) * 0.175).toFixed(2)),
+    raceDeltaSec: Number((-((racePct / 100) * 0.90) * 0.155).toFixed(2)),
     tyreWearRedPct: -netDegDeltaPct,
     tyreDegDeltaPct: netDegDeltaPct
   };
 }
 
-function computeCarPaceScore(driver, team, track, setupConf = 65, isWet = false, sessionMode = 'race') {
+function computeCarPaceScore(driver, team, track, setupConf = 80, isWet = false, sessionMode = 'race') {
   const moraleVal = typeof getDriverMorale === 'function' ? getDriverMorale(driver) : (driver.morale ?? driver.mood ?? 65);
   const mood = getMoodMeta(moraleVal);
   const isSprintMode = sessionMode === 'sprint' || sessionMode === 'sprint_quali';
@@ -379,7 +429,7 @@ function computeCarPaceScore(driver, team, track, setupConf = 65, isWet = false,
   const aeroChassisScore = carSpecs.aero * 0.62 + carSpecs.chassis * 0.38;
   const drsFactor = ((track.drsZones || 2) - 2) * ((carSpecs.pu - 80) * 0.06);
 
-  // Nella Sprint (poca benzina e niente gestione lunga), Aero + PU e velocità pura pesano di più rispetto a Telaio/Consumo gomme
+  // Peso puro della monoposto aumentato (72% vettura / 28% pilota) per rispecchiare la F1 reale
   const baseCar = isSprintMode
     ? (carSpecs.aero * 0.40 + carSpecs.pu * 0.38 + carSpecs.chassis * 0.22)
     : (carSpecs.aero * 0.36 + carSpecs.pu * 0.34 + carSpecs.chassis * 0.30);
@@ -392,30 +442,37 @@ function computeCarPaceScore(driver, team, track, setupConf = 65, isWet = false,
     ? (driver.pace * 0.58 + driver.cons * 0.27 + driver.tyreMgmt * 0.15)
     : (driver.pace * 0.45 + driver.cons * 0.35 + driver.tyreMgmt * 0.20);
 
-  const confBonus = ((setupConf - 50) / 50) * (isSprintMode ? 1.65 : 1.4);
+  // Impatto setup calibrato su massimo 0.35 - 0.45s/giro tra 0% e 100%
+  const confBonus = ((setupConf - 50) / 50) * (isSprintMode ? 1.18 : 1.15);
 
-  // Bonus dai Programmi Prove Libere per i piloti utente
+  // Bonus moderato dai Programmi Prove Libere per i piloti utente
   let fpProgramBonus = 0;
   const uDrivers = getUserDrivers();
   const fpSlot = driver.id === uDrivers[0]?.id ? gameState.weekend?.fp?.d1 : (driver.id === uDrivers[1]?.id ? gameState.weekend?.fp?.d2 : null);
   if (fpSlot?.programs) {
     if (sessionMode === 'quali' || sessionMode === 'sprint_quali') {
-      fpProgramBonus = ((fpSlot.programs.quali || 0) / 100) * 1.65;
+      fpProgramBonus = ((fpSlot.programs.quali || 0) / 100) * 0.78;
     } else if (sessionMode === 'sprint') {
-      fpProgramBonus = ((fpSlot.programs.quali || 0) / 100) * 0.65 + ((fpSlot.programs.race || 0) / 100) * 0.95;
+      fpProgramBonus = ((fpSlot.programs.quali || 0) / 100) * 0.32 + ((fpSlot.programs.race || 0) / 100) * 0.44;
     } else {
-      fpProgramBonus = ((fpSlot.programs.race || 0) / 100) * 1.50;
+      fpProgramBonus = ((fpSlot.programs.race || 0) / 100) * 0.75;
     }
   }
 
-  const traitModPace = (isSprintMode && driver.trait === 'attacker' ? 0.95 : (sessionMode === 'race' && driver.trait === 'tactician' ? 0.45 : 0));
-  const wetBonus = isWet && driver.trait === 'wet_ace' ? 2.4 : 0;
-  const fatiguePen = Math.max(0, ((driver.fatigue ?? 15) - 55) * 0.05);
-  const wearState = typeof getDriverCarWearState === 'function' ? getDriverCarWearState(driver.id) : { puWear: 0, chassisWear: 0 };
-  const puWearPen = wearState.puWear > 70 ? ((wearState.puWear - 70) / 30) * 1.45 : 0;
-  const chWearPen = wearState.chassisWear > 70 ? ((wearState.chassisWear - 70) / 30) * 0.95 : 0;
-  const moralePerfBonus = mood.perfBonus ?? 0;
-  return baseCar * 0.58 + driverSkill * 0.42 + trackDnaBonus + confBonus + fpProgramBonus + traitModPace + wetBonus + moralePerfBonus - fatiguePen - puWearPen - chWearPen;
+  const traitModPace = (isSprintMode && driver.trait === 'attacker' ? 0.55 : (sessionMode === 'race' && driver.trait === 'tactician' ? 0.30 : 0));
+  const wetBonus = isWet && driver.trait === 'wet_ace' ? 1.8 : 0;
+  const fatiguePen = Math.max(0, ((driver.fatigue ?? 15) - 55) * 0.045);
+  const wearState = typeof getDriverCarWearState === 'function'
+    ? getDriverCarWearState(driver.id)
+    : { powerUnitWear: 0, gearboxWear: 0, electronicsWear: 0 };
+  const puW = wearState.powerUnitWear ?? wearState.puWear ?? 0;
+  const gbW = wearState.gearboxWear ?? wearState.chassisWear ?? 0;
+  const elW = wearState.electronicsWear ?? 0;
+  const puWearPen = puW > 70 ? ((puW - 70) / 30) * 1.40 : 0;
+  const chWearPen = gbW > 70 ? ((gbW - 70) / 30) * 0.90 : 0;
+  const elWearPen = elW > 70 ? ((elW - 70) / 30) * 0.70 : 0;
+  const moralePerfBonus = (mood.perfBonus ?? 0) * 0.75;
+  return baseCar * 0.78 + driverSkill * 0.22 + trackDnaBonus + confBonus + fpProgramBonus + traitModPace + wetBonus + moralePerfBonus - fatiguePen - puWearPen - chWearPen - elWearPen;
 }
 
 function checkTwoCompoundRuleCompliance(compoundsList) {
@@ -434,15 +491,12 @@ function checkTwoCompoundRuleCompliance(compoundsList) {
 
 function buildGridFromQuali(track, isWet) {
   const w = gameState.weekend;
-  const uDrivers = getUserDrivers();
   const entries = gameState.drivers.filter(d => d.teamId).map(d => {
     const tm = getTeam(d.teamId);
-    let conf = 65;
-    if (d.id === uDrivers[0]?.id) conf = w.fp?.d1?.confidence ?? 55;
-    if (d.id === uDrivers[1]?.id) conf = w.fp?.d2?.confidence ?? 55;
+    const conf = getDriverWeekendSetupConf(d.id, w);
     const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
-    const score = computeCarPaceScore(d, tm, track, conf, isWet) + (Math.random() * 2.4 - 1.2);
-    const rawSec = trackBase - (score - 82) * 0.14 + (Math.random() * 0.35);
+    const score = computeCarPaceScore(d, tm, track, conf, isWet, 'quali') + (isWet ? (Math.random() * 0.8 - 0.4) : (Math.random() * 0.30 - 0.15));
+    const rawSec = trackBase - (score - 82) * 0.175 + (Math.random() * 0.10 - 0.05);
     const gridPenalty = typeof getDriverCarWearState === 'function' ? (getDriverCarWearState(d.id).pendingGridPenalty || 0) : 0;
     return {
       driverId: d.id,
@@ -571,6 +625,12 @@ function getActiveQualiContext() {
 
 function initLiveQualifyingSession(isSprint = false) {
   const w = gameState.weekend;
+  const { fri, sat } = getRoundWeekendDates(gameState.round, gameState.season);
+  const reqDate = isSprint ? fri : sat;
+  if ((gameState.currentDate || '2026-02-23') < reqDate) {
+    showToast(`🔒 ${isSprint ? 'Qualifica Sprint' : 'Qualifiche GP'} disponibili da ${formatShortDateIT(reqDate)}!`, 'danger');
+    return false;
+  }
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
   const stages = isSprint ? SPRINT_QUALI_STAGES : QUALI_STAGES;
   const isWet = Math.random() < (isSprint ? track.rainChance * 0.85 : track.rainChance);
@@ -645,6 +705,7 @@ function initLiveQualifyingSession(isSprint = false) {
     w.phase = 'quali';
   }
   startSessionAnimationLoop();
+  return true;
 }
 
 function toggleLiveEventsLog() {
@@ -704,6 +765,13 @@ function sendQualiDriverOut(driverId) {
   const { q, stages } = getActiveQualiContext();
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
   if (!q || q.stageFinished) return;
+  if (typeof getWeekendSessionDateGate === 'function') {
+    const gate = getWeekendSessionDateGate(gameState.weekend);
+    if (gate.isLocked) {
+      showToast(`🔒 ${gate.sessionLabel} disponibile da ${gate.shortDateLabel}!`, 'danger');
+      return;
+    }
+  }
   const p = q.participants.find(x => x.driverId === driverId);
   if (!p || p.eliminatedIn) return;
   if (p.status !== 'pit') {
@@ -1052,27 +1120,25 @@ function computeQualiHotLapResult(p, track, isWet, qObj = null) {
   const q = qObj || getActiveQualiContext().q;
   const drv = gameState.drivers.find(d => d.id === p.driverId);
   const tm = getTeam(p.teamId);
-  const uDrivers = getUserDrivers();
-  let conf = 65;
-  if (p.driverId === uDrivers[0]?.id) conf = w.fp?.d1?.confidence ?? 55;
-  if (p.driverId === uDrivers[1]?.id) conf = w.fp?.d2?.confidence ?? 55;
+  const conf = getDriverWeekendSetupConf(p.driverId, w);
 
   const grip = q?.trackGrip ?? (isWet ? 45 : 75);
-  const gripTimePenalty = Number((((100 - grip) / 100) * 1.45).toFixed(3));
-  const lowGripErrorBonus = grip < 70 ? ((70 - grip) / 100) * 0.22 : 0;
+  const gripTimePenalty = Number((((100 - grip) / 100) * 1.35).toFixed(3));
+  const lowGripErrorBonus = grip < 66 ? ((66 - grip) / 100) * 0.10 : 0;
 
   const comp = TYRE_COMPOUNDS[p.tyre] || TYRE_COMPOUNDS.S;
   const weatherMismatchPen = (isWet && comp.wet === 0) ? 9.5 : ((!isWet && comp.wet > 0) ? 5.5 : 0);
 
   const riskCfg = {
-    safe: { paceGain: 0.35, errorChance: 0.03 },
-    balanced: { paceGain: 0.0, errorChance: 0.10 },
-    push: { paceGain: -0.48, errorChance: 0.22 }
+    safe: { paceGain: 0.25, errorChance: 0.008 },
+    balanced: { paceGain: 0.0, errorChance: 0.025 },
+    push: { paceGain: -0.34, errorChance: 0.056 }
   }[p.risk || 'balanced'];
 
   const moodMeta = getMoodMeta(typeof getDriverMorale === 'function' ? getDriverMorale(drv) : (drv?.mood ?? 65));
-  const traitMod = drv?.trait === 'attacker' ? -0.04 : (drv?.trait === 'hothead' ? 0.06 : 0);
-  const totalErrorProb = Math.max(0.02, (riskCfg.errorChance + traitMod + lowGripErrorBonus) * (1 + (moodMeta.errorRiskAdd || 0)) + (moodMeta.errorRiskAdd || 0) * 0.18);
+  const traitMod = drv?.trait === 'attacker' ? -0.012 : (drv?.trait === 'hothead' ? 0.022 : 0);
+  const consFactor = Math.max(0.42, 1.0 - Math.max(0, (drv?.cons ?? 82) - 82) * 0.032);
+  const totalErrorProb = Math.max(0.005, (riskCfg.errorChance * consFactor + traitMod + lowGripErrorBonus * (isWet ? 0.90 : 0.40)) * (1 + (moodMeta.errorRiskAdd || 0)));
   const errorRoll = Math.random();
   let errorPenalty = 0;
   let errorMsg = '';
@@ -1080,13 +1146,13 @@ function computeQualiHotLapResult(p, track, isWet, qObj = null) {
   let minorError = false;
 
   if (errorRoll < totalErrorProb) {
-    if (Math.random() < (p.risk === 'push' ? 0.26 : 0.12)) {
+    if (Math.random() < (p.risk === 'push' ? 0.20 : 0.09)) {
       heavyCrash = true;
       errorPenalty = 4.4;
       errorMsg = grip < 68 ? '💥 Contatto/Testacoda grave su asfalto scivoloso!' : '💥 Contatto alle barriere! Giro rovinato e danni';
     } else {
       minorError = true;
-      errorPenalty = 0.85 + Math.random() * 0.9;
+      errorPenalty = 0.75 + Math.random() * 0.75;
       errorMsg = grip < 68
         ? `⚠️ Poco grip (${Math.round(grip)}%): bloccaggio (+${errorPenalty.toFixed(2)}s)`
         : `⚠️ Bloccaggio/Track limits (+${errorPenalty.toFixed(2)}s)`;
@@ -1096,7 +1162,8 @@ function computeQualiHotLapResult(p, track, isWet, qObj = null) {
   const sessionMode = q?.isSprint ? 'sprint_quali' : 'quali';
   const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
   const score = computeCarPaceScore(drv, tm, track, conf, isWet, sessionMode);
-  const rawLap = trackBase - (score - 82) * 0.14 + (comp.paceBonus * 0.65) + riskCfg.paceGain + gripTimePenalty + weatherMismatchPen + errorPenalty + (Math.random() * 0.28 - 0.14);
+  const qualiVariance = isWet ? (Math.random() * 0.26 - 0.13) : (Math.random() * 0.10 - 0.05);
+  const rawLap = trackBase - (score - 82) * 0.175 + (comp.paceBonus * 0.65) + riskCfg.paceGain + gripTimePenalty + weatherMismatchPen + errorPenalty + qualiVariance;
   const lapSec = Math.max(58.0, Number(rawLap.toFixed(3)));
   const carNum = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(drv?.id) : 1;
   const carSpecs = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(tm?.id, carNum) : tm;
@@ -1257,6 +1324,13 @@ function skipToEndOfCurrentQualiStage() {
   const { q, stages } = getActiveQualiContext();
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
   if (!q || q.stageFinished) return;
+  if (typeof getWeekendSessionDateGate === 'function') {
+    const gate = getWeekendSessionDateGate(gameState.weekend);
+    if (gate.isLocked) {
+      showToast(`🔒 ${gate.sessionLabel} disponibile da ${gate.shortDateLabel}!`, 'danger');
+      return;
+    }
+  }
   const stageObj = stages[q.stageIndex] || stages[0];
   const maxAiRunsSkip = q.isSprint ? (q.stageIndex === 2 ? 1 : 2) : 2;
   const activeRemaining = q.participants.filter(p => !p.eliminatedIn);
@@ -1417,10 +1491,13 @@ function advanceToNextQualiStage() {
   if (q.allFinished) {
     if (q.isSprint) {
       const { sat } = getRoundWeekendDates(gameState.round, gameState.season);
-      if (gameState.currentDate < sat) advanceSingleDay(true);
       gameState.weekend.sprintStrategy = createDefaultSprintStrategy(track, q.grid || [], !!q.isWet);
       gameState.weekend.phase = 'sprint_strategy';
-      showToast(`📅 Sabato ${formatCareerDateIT(gameState.currentDate)}: preparazione Gara Sprint!`, 'info');
+      if ((gameState.currentDate || '2026-02-23') < sat) {
+        showToast(`📅 Gara Sprint pronta: disponibile da ${formatShortDateIT(sat)}.`, 'info');
+      } else {
+        showToast(`📅 Sabato ${formatCareerDateIT(gameState.currentDate)}: preparazione Gara Sprint!`, 'info');
+      }
     } else {
       ensurePreRaceStrategy(track);
       gameState.weekend.phase = 'strategy';
@@ -1680,6 +1757,11 @@ function getRaceWeatherRadar(race) {
 
 function startLiveSprintRace() {
   const w = gameState.weekend;
+  const { sat } = getRoundWeekendDates(gameState.round, gameState.season);
+  if ((gameState.currentDate || '2026-02-23') < sat) {
+    showToast(`🔒 Gara Sprint disponibile da ${formatShortDateIT(sat)}!`, 'danger');
+    return;
+  }
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
   const uDrivers = getUserDrivers();
   const baseGrid = w.sprintQuali?.grid || buildGridFromQuali(track, false);
@@ -1781,6 +1863,11 @@ function startLiveSprintRace() {
 
 function startLiveRace() {
   const w = gameState.weekend;
+  const { sun } = getRoundWeekendDates(gameState.round, gameState.season);
+  if ((gameState.currentDate || '2026-02-23') < sun) {
+    showToast(`🔒 Gran Premio disponibile da ${formatShortDateIT(sun)}!`, 'danger');
+    return;
+  }
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
   const uDrivers = getUserDrivers();
   const baseGrid = w.quali?.grid || buildGridFromQuali(track, false);
@@ -2207,13 +2294,14 @@ function computeDynamicLapDuration(car, track, race) {
   const gripPenalty = ((100 - grip) / 100) * 1.15;
 
   const sessionMode = race.isSprint ? 'sprint' : 'race';
-  const paceScore = computeCarPaceScore(drv, tm, track, 65, wetness >= 18, sessionMode);
+  const setupConf = getDriverWeekendSetupConf(car.driverId, gameState.weekend);
+  const paceScore = computeCarPaceScore(drv, tm, track, setupConf, wetness >= 18, sessionMode);
   const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track.baseLap || 85.0);
   // Nella Sprint si parte scarichi di benzina: ~0.9s più veloci rispetto al passo pieno della domenica
   const sprintFuelGain = race.isSprint ? -0.90 : 0.0;
   const scFactor = race.safetyCar ? 1.24 : (race.vsc ? 1.18 : 1.0);
 
-  const baseSec = Math.max(58.0, trackBase - (paceScore - 82) * 0.13 + comp.paceBonus + pushFactor + wearPenalty + wetMismatch + gripPenalty + sprintFuelGain + (Math.random() * 0.28 - 0.14));
+  const baseSec = Math.max(58.0, trackBase - (paceScore - 82) * 0.155 + comp.paceBonus + pushFactor + wearPenalty + wetMismatch + gripPenalty + sprintFuelGain + (Math.random() * 0.24 - 0.12));
   return Number((baseSec * scFactor).toFixed(3));
 }
 
@@ -2446,30 +2534,75 @@ function tickLiveRace(dtSec) {
 
       const tm = getTeam(car.teamId);
       const drvObj = gameState.drivers.find(d => d.id === car.driverId);
-      const moodMeta = getMoodMeta(typeof getDriverMorale === 'function' ? getDriverMorale(drvObj) : (drvObj?.mood ?? 65));
+      const moraleVal = typeof getDriverMorale === 'function' ? getDriverMorale(drvObj) : (drvObj?.morale ?? drvObj?.mood ?? 65);
       const carNum = typeof getDriverAssignedCarNumber === 'function' ? getDriverAssignedCarNumber(car.driverId) : 1;
       const carSpecs = typeof getCarSpecificTeamStats === 'function' ? getCarSpecificTeamStats(car.teamId, carNum) : tm;
-      const wearState = typeof getDriverCarWearState === 'function' ? getDriverCarWearState(car.driverId) : { maxWear: 0 };
-      const wearDnfBonus = wearState.maxWear > 70 ? ((wearState.maxWear - 70) / 30) * 0.0085 : 0;
-      const relRisk = Math.max(0.0007, (100 - (carSpecs?.rel || tm?.rel || 82)) * 0.00044) + wearDnfBonus;
+      const wearState = typeof getDriverCarWearState === 'function'
+        ? getDriverCarWearState(car.driverId)
+        : { maxWear: 0, powerUnitWear: 0, gearboxWear: 0, electronicsWear: 0 };
 
-      const wetAccidentAdd = race.isWet ? 0.0008 : 0;
-      const pushAccidentAdd = car.pushMode === 'push' ? 0.00045 : 0;
-      const hotheadAdd = drvObj?.trait === 'hothead' ? 0.00035 : 0;
-      const baseDriverErrRisk = (0.00048 + wetAccidentAdd + pushAccidentAdd + hotheadAdd) * (1 + (moodMeta.errorRiskAdd || 0) * 1.8);
+      // a) GUASTO MECCANICO (Affidabilità vettura + Usura PU/Cambio/Elettronica esponenziale >65% + stress termico circuito)
+      const carRel = Number(carSpecs?.rel || tm?.rel || 82);
+      const puW = wearState.powerUnitWear ?? wearState.puWear ?? 0;
+      const gbW = wearState.gearboxWear ?? wearState.chassisWear ?? 0;
+      const elW = wearState.electronicsWear ?? 0;
+      const maxWear = Math.max(puW, gbW, elW);
+      const trackWearF = Number(track.tyreWearFactor || 1.0);
+      const pushStress = car.pushMode === 'push' ? 1.18 : (car.pushMode === 'conserve' ? 0.82 : 1.0);
+      const thermalStress = Math.max(0.80, Math.min(1.35, (0.85 + (trackWearF - 0.85) * 0.45) * pushStress));
 
-      const relFailed = car.lap > 2 && Math.random() < relRisk;
-      const drvCrashRoll = !relFailed && !race.safetyCar && !race.vsc && car.lap > 1 && Math.random() < baseDriverErrRisk;
+      let baseMechRace = 0.012;
+      if (maxWear < 50 && carRel >= 88) {
+        baseMechRace = 0.0045 + Math.max(0, 96 - carRel) * 0.0005;
+      } else if (maxWear <= 65) {
+        baseMechRace = 0.010 + Math.max(0, 92 - carRel) * 0.0014 + Math.max(0, maxWear - 35) * 0.0003;
+      } else {
+        const expWear = 0.042 * (Math.exp(2.2 * ((maxWear - 65) / 35)) - 1);
+        baseMechRace = 0.012 + Math.max(0, 92 - carRel) * 0.0014 + expWear;
+      }
+      let mechRaceProb = Math.min(0.45, baseMechRace * thermalStress);
+      if (maxWear < 50 && carRel >= 88) {
+        mechRaceProb = Math.min(0.014, mechRaceProb);
+      }
+      const mechLapProb = 1 - Math.pow(1 - mechRaceProb, 1 / Math.max(20, totalLaps));
+
+      // b) ERRORE PILOTA / INCIDENTE (OVR/Costanza + Morale <40% + Strettezza pista + Pioggia x2.2 + Duelli ruota a ruota)
+      const drvSkill = ((drvObj?.ovr ?? 82) * 0.5) + ((drvObj?.cons ?? 82) * 0.5);
+      const baseCrashRace = Math.max(0.009, 0.012 + Math.max(0, 92 - drvSkill) * 0.0028);
+      const moraleMult = moraleVal < 40
+        ? (1.40 + (40 - moraleVal) * 0.022)
+        : (moraleVal >= 75 ? 0.72 : 1.0);
+      const ovtDiff = Number(track.overtakingDifficulty ?? 0.50);
+      const trackTightMult = 0.75 + ovtDiff * 0.65;
+      const wetMult = race.isWet ? 2.2 : 1.0;
+      const inDuel = sortedForTraffic && sortedForTraffic.some(other => other.driverId !== car.driverId && !other.retired && !other.inPit && Math.abs(other.distanceLaps - car.distanceLaps) < 0.028);
+      const duelMult = inDuel ? 1.50 : 0.85;
+      const pushCrashMult = car.pushMode === 'push' ? 1.25 : (car.pushMode === 'conserve' ? 0.75 : 1.0);
+      const hotheadMult = drvObj?.trait === 'hothead' ? 1.25 : (drvObj?.trait === 'tactician' ? 0.85 : 1.0);
+      const incidentRaceProb = Math.min(0.32, baseCrashRace * moraleMult * trackTightMult * wetMult * duelMult * pushCrashMult * hotheadMult);
+      const incidentLapProb = 1 - Math.pow(1 - incidentRaceProb, 1 / Math.max(20, totalLaps));
+
+      const relFailed = car.lap > 2 && Math.random() < mechLapProb;
+      const drvCrashRoll = !relFailed && !race.safetyCar && !race.vsc && car.lap > 1 && Math.random() < incidentLapProb;
 
       if (relFailed) {
         car.retired = true;
         car.retiredCause = 'mechanical';
-        const causeLabel = wearState.maxWear > 70 ? ' (guasto PU/Cambio usurato)' : ' (problema meccanico)';
-        race.events.unshift(`💥 Giro ${car.lap}: RITIRO per ${car.name} (${tm.short})${causeLabel}!`);
-        const neutralProb = race.isSprint ? 0.34 : 0.46;
+        let failedCompLabel = 'meccanico';
+        if (maxWear >= 65) {
+          if (puW >= gbW && puW >= elW) failedCompLabel = `Power Unit (${puW}% usura)`;
+          else if (gbW >= puW && gbW >= elW) failedCompLabel = `Cambio (${gbW}% usura)`;
+          else failedCompLabel = `Elettronica (${elW}% usura)`;
+        } else {
+          const rComp = Math.random();
+          failedCompLabel = rComp < 0.45 ? 'Power Unit' : (rComp < 0.78 ? 'Cambio' : 'Elettronica');
+        }
+        car.retiredDetail = failedCompLabel;
+        race.events.unshift(`💥 Giro ${car.lap}: GUASTO MECCANICO (${failedCompLabel}) — Ritiro per ${car.name} (${tm.short})!`);
+        const neutralProb = race.isSprint ? 0.30 : 0.42;
         if (!race.safetyCar && !race.vsc && car.lap < totalLaps - 3) {
           const neutralRoll = Math.random();
-          if (neutralRoll < neutralProb * 0.46) {
+          if (neutralRoll < neutralProb * 0.44) {
             race.safetyCar = true;
             race.scLapsLeft = race.isSprint ? 2 : 3;
             race.events.unshift(`🟡 SAFETY CAR in pista al giro ${car.lap}!`);
@@ -2481,12 +2614,13 @@ function tickLiveRace(dtSec) {
         }
         return;
       } else if (drvCrashRoll) {
-        if (Math.random() < 0.45) {
+        if (Math.random() < 0.62) {
           car.retired = true;
           car.retiredCause = 'crash';
+          car.retiredDetail = inDuel ? 'Contatto in duello' : 'Errore di guida / Barriere';
           car.accidentFault = true;
           const repairCost = chargeCrashRepairCost(car.teamId, drvObj, race.isSprint ? 'Gara Sprint' : 'Gara GP', 'Incidente e ritiro', 1.6, 2.8);
-          race.events.unshift(`💥 Giro ${car.lap}: INCIDENTE E RITIRO per ${car.name} (${tm.short})!${car.isUser ? ` Danni -€${repairCost.toFixed(1)}M` : ''}`);
+          race.events.unshift(`💥 Giro ${car.lap}: ERRORE PILOTA / INCIDENTE — Ritiro per ${car.name} (${tm.short})!${car.isUser ? ` Danni -€${repairCost.toFixed(1)}M` : ''}`);
           if (!race.safetyCar && !race.vsc && car.lap < totalLaps - 2) {
             if (Math.random() < 0.62) {
               race.safetyCar = true;
@@ -2708,40 +2842,65 @@ function tickLiveRace(dtSec) {
 
 function applyWeekendComponentWear(race) {
   if (!race || !Array.isArray(race.cars)) return;
+  const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
+  const refLaps = Math.max(12, race.totalLaps || track.laps || 56);
+  const stressFactor = Math.max(0.80, Math.min(1.25, 0.86 + ((Number(track.tyreWearFactor || 1.0) - 0.85) * 0.38)));
+  const sprintScale = race.isSprint ? 0.35 : 1.0;
+
   race.cars.forEach(c => {
     const tm = getTeam(c.teamId);
     if (!tm) return;
     const teamDrivers = (gameState.drivers || []).filter(d => d.teamId === tm.id);
     const carNum = teamDrivers[1]?.id === c.driverId ? 2 : 1;
     const parts = (gameState.garageParts?.[tm.id] || []).filter(p => p.assignedCar === carNum);
-    const load = c.engineLoadLaps > 0 ? c.engineLoadLaps : Math.max(3, c.lap || 12);
-    const puGain = Math.max(1, Math.round(load * 0.21));
-    const chGain = Math.max(1, Math.round(load * 0.17));
+    tm.carComponentPools = tm.carComponentPools || createDefaultCarComponentPools();
+    const pool = tm.carComponentPools[carNum];
+
+    const completedLoad = c.engineLoadLaps > 0 ? c.engineLoadLaps : Math.max(2, c.lap || 10);
+    const raceFrac = Math.max(0.15, Math.min(1.22, completedLoad / refLaps));
+
+    const puGain = Math.max(1, Math.round(3.8 * raceFrac * stressFactor * sprintScale));
+    const gbGain = Math.max(1, Math.round(3.5 * raceFrac * stressFactor * sprintScale));
+    const elGain = Math.max(1, Math.round(4.1 * raceFrac * stressFactor * sprintScale));
 
     const puPart = parts.find(p => p.slot === 'pu');
     const chPart = parts.find(p => p.slot === 'chassis');
-    if (puPart) puPart.wear = Math.min(100, Math.round((puPart.wear || 0) + puGain));
-    if (chPart) chPart.wear = Math.min(100, Math.round((chPart.wear || 0) + chGain));
+
+    pool.powerUnitWear = Math.min(100, Math.round((pool.powerUnitWear ?? puPart?.wear ?? 0) + puGain));
+    pool.gearboxWear = Math.min(100, Math.round((pool.gearboxWear ?? chPart?.wear ?? 0) + gbGain));
+    pool.electronicsWear = Math.min(100, Math.round((pool.electronicsWear ?? 0) + elGain));
+
+    if (puPart) puPart.wear = pool.powerUnitWear;
+    if (chPart) chPart.wear = pool.gearboxWear;
 
     if (c.isUser) {
-      if ((puPart?.wear || 0) >= 70 || (chPart?.wear || 0) >= 70) {
-        gameState.newsFeed.unshift(`GARAGE Auto #${carNum} (${c.code}): usura elevata (PU ${puPart?.wear || 0}%, Cambio ${chPart?.wear || 0}%). Valuta la sostituzione in Garage.`);
+      if (pool.powerUnitWear >= 70 || pool.gearboxWear >= 70 || pool.electronicsWear >= 70) {
+        gameState.newsFeed.unshift(`GARAGE Auto #${carNum} (${c.code}): usura elevata (PU ${pool.powerUnitWear}%, Cambio ${pool.gearboxWear}%, Elettr. ${pool.electronicsWear}%). Valuta la sostituzione in Garage.`);
       }
-    } else if (tm.carComponentPools?.[carNum]) {
-      // Anche i team IA sostituiscono PU/Cambio se superano l'82% di usura, subendo eventuali penalità se sforano la quota 4/4
-      if ((puPart?.wear || 0) >= 82) {
-        puPart.wear = 0;
-        tm.carComponentPools[carNum].puUsed = (tm.carComponentPools[carNum].puUsed || 1) + 1;
-        if (tm.carComponentPools[carNum].puUsed > 4) {
-          tm.carComponentPools[carNum].gridPenalty = (tm.carComponentPools[carNum].gridPenalty || 0) + 10;
-          pushMediaQuote('Regolamento FIA', `${tm.name} (${c.code}): sostituita Power Unit (${tm.carComponentPools[carNum].puUsed}/4), +10 pos. al prossimo GP.`);
+    } else if (pool) {
+      // Anche i team IA sostituiscono PU/Cambio/Elettronica se >= 78% usura, rispettando le quote FIA
+      if (pool.powerUnitWear >= 78) {
+        pool.powerUnitWear = 0;
+        if (puPart) puPart.wear = 0;
+        pool.puUsed = (pool.puUsed || 1) + 1;
+        if (pool.puUsed > 4) {
+          pool.gridPenalty = (pool.gridPenalty || 0) + 10;
+          pushMediaQuote('Regolamento FIA', `${tm.name} (${c.code}): sostituita Power Unit (${pool.puUsed}/4), +10 pos. al prossimo GP.`);
         }
       }
-      if ((chPart?.wear || 0) >= 82) {
-        chPart.wear = 0;
-        tm.carComponentPools[carNum].chassisUsed = (tm.carComponentPools[carNum].chassisUsed || 1) + 1;
-        if (tm.carComponentPools[carNum].chassisUsed > 4) {
-          tm.carComponentPools[carNum].gridPenalty = (tm.carComponentPools[carNum].gridPenalty || 0) + 5;
+      if (pool.gearboxWear >= 78) {
+        pool.gearboxWear = 0;
+        if (chPart) chPart.wear = 0;
+        pool.chassisUsed = (pool.chassisUsed || 1) + 1;
+        if (pool.chassisUsed > 4) {
+          pool.gridPenalty = (pool.gridPenalty || 0) + 5;
+        }
+      }
+      if (pool.electronicsWear >= 78) {
+        pool.electronicsWear = 0;
+        pool.electronicsUsed = (pool.electronicsUsed || 1) + 1;
+        if (pool.electronicsUsed > 3) {
+          pool.gridPenalty = (pool.gridPenalty || 0) + 5;
         }
       }
     }
@@ -2829,13 +2988,13 @@ function finalizeSprintRaceResults() {
     }
 
     if (c.isUser && !c.retired && typeof pos === 'number') {
-      if (pts > 0) sprintIncome = Number((sprintIncome + pts * 0.25).toFixed(1));
-      if (pos <= 3) sprintIncome = Number((sprintIncome + 0.8).toFixed(1));
+      if (pts > 0) sprintIncome = Number((sprintIncome + pts * 0.14).toFixed(1));
+      if (pos <= 3) sprintIncome = Number((sprintIncome + 0.5).toFixed(1));
       adjustDriverMood(c.driverId, pos <= 3 ? 4 : (pos <= 8 ? 2 : -2), `Sprint chiusa in P${pos}`);
     } else if (c.isUser && c.retired) {
       adjustDriverMood(c.driverId, -4, 'Ritiro nella Sprint');
     } else if (!c.isUser && tm && pts > 0) {
-      tm.budget = Number((tm.budget + pts * 0.15).toFixed(1));
+      tm.budget = Number((tm.budget + pts * 0.08).toFixed(1));
     }
 
     return {
@@ -2874,8 +3033,15 @@ function finalizeSprintRaceResults() {
 }
 
 function continueAfterSprintSummary() {
-  initLiveQualifyingSession(false);
-  showToast('Sabato pomeriggio: Qualifiche ufficiali del GP (Q1)!', 'info');
+  const { sat } = getRoundWeekendDates(gameState.round, gameState.season);
+  if ((gameState.currentDate || '2026-02-23') < sat) {
+    gameState.weekend.phase = 'quali';
+    gameState.weekend.quali = null;
+    showToast(`🔒 Qualifiche GP disponibili da ${formatShortDateIT(sat)}!`, 'info');
+  } else {
+    initLiveQualifyingSession(false);
+    showToast('Sabato pomeriggio: Qualifiche ufficiali del GP (Q1)!', 'info');
+  }
   saveGame();
   renderApp();
 }
@@ -2937,7 +3103,7 @@ function finalizeRaceResults() {
       if (pos <= 3) gpIncome = Number((gpIncome + sponsor.podiumBonus).toFixed(1));
       if (pos === 1) gpIncome = Number((gpIncome + sponsor.winBonus).toFixed(1));
     } else if (!c.isUser && tm) {
-      const aiBonus = 1.2 + pts * 0.25 + (typeof pos === 'number' && pos <= 3 ? 1.5 : 0);
+      const aiBonus = 0.7 + pts * 0.14 + (typeof pos === 'number' && pos <= 3 ? 0.8 : 0);
       tm.budget = Number((tm.budget + aiBonus).toFixed(1));
     }
 
@@ -3023,6 +3189,9 @@ function finalizeRaceResults() {
 function continueAfterRaceSummary() {
   const { sun } = getRoundWeekendDates(gameState.round, gameState.season);
   gameState.currentDate = addDaysToIsoDate(sun, 1);
+  if (typeof processMonthlyFixedCostsIfNeeded === 'function') {
+    processMonthlyFixedCostsIfNeeded(false);
+  }
   gameState.isRaceWeekendActive = false;
 
   if (gameState.round < CALENDAR_2026.length) {
@@ -3068,7 +3237,7 @@ function applyEndOfSeasonPrizesAndReset() {
   }
 
   sortedTeams.forEach((t, idx) => {
-    const prize = FOM_PRIZE_POOL[idx] || 60.0;
+    const prize = FOM_PRIZE_POOL[idx] || 33.0;
     const wages = getDriversWageBill(t.id);
     t.budget = Number((t.budget + prize - wages).toFixed(1));
     if (t.id !== gameState.userTeamId && t.budget < 22.0) {
@@ -3113,6 +3282,9 @@ function applyEndOfSeasonPrizesAndReset() {
     if (typeof processOffSeasonAiMarket === 'function') {
       processOffSeasonAiMarket();
     }
+    if (typeof applyWinterMoraleReset === 'function') {
+      applyWinterMoraleReset();
+    }
     if (typeof processOffSeasonRegulations === 'function') {
       processOffSeasonRegulations(sortedTeams);
     }
@@ -3124,7 +3296,12 @@ function applyEndOfSeasonPrizesAndReset() {
     const offsetToMonday = (8 - feb22.getUTCDay()) % 7;
     feb22.setUTCDate(feb22.getUTCDate() + offsetToMonday);
     gameState.currentDate = toIsoDateUTC(feb22);
+    gameState.lastMonthlyBillingYm = gameState.currentDate.slice(0, 7);
     gameState.isRaceWeekendActive = false;
+
+    if (typeof triggerAiPreSeasonDevelopment === 'function') {
+      triggerAiPreSeasonDevelopment();
+    }
 
     gameState.weekend = initWeekendState(1, gameState.userTeamId, gameState.drivers);
     generatePaddockPressForRound(1);

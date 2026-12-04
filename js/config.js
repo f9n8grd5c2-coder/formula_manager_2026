@@ -3,38 +3,46 @@ const ACTIVE_SLOT_KEY = 'formula_manager_2026_active_slot';
 const SAVE_SLOTS = ['slot_1', 'slot_2', 'slot_3'];
 const BASE_CAREER_YEARS = 7;
 const BUDGET_CAP_2026 = 200.0;
-const FOM_PRIZE_POOL = [135.0, 122.0, 112.0, 102.0, 94.0, 86.0, 79.0, 73.0, 68.0, 64.0, 60.0];
+const FOM_PRIZE_POOL = [74.3, 67.1, 61.6, 56.1, 51.7, 47.3, 43.5, 40.2, 37.4, 35.2, 33.0];
+
+const COMPONENT_POOL_RULES_2026 = {
+  pu: { limit: 4, penalty: 10, label: 'Power Unit' },
+  chassis: { limit: 4, penalty: 5, label: 'Cambio / Telaio' },
+  electronics: { limit: 3, penalty: 5, label: 'Elettronica / Centralina' }
+};
+
+const MONTHLY_OPERATING_COST_RANGE = { min: 5.5, max: 7.5 };
 
 const SPONSOR_OPTIONS = [
   {
     id: 'apex_tech',
     name: 'Apex Global Tech',
     tagline: 'Contratto bilanciato: buona firma iniziale, rata costante e premi a punti',
-    upfront: 18.0,
-    perRace: 2.2,
-    podiumBonus: 3.5,
-    winBonus: 6.0,
-    pointsBonus: 0.9
+    upfront: 9.9,
+    perRace: 1.2,
+    podiumBonus: 1.9,
+    winBonus: 3.3,
+    pointsBonus: 0.50
   },
   {
     id: 'solaris_bank',
     name: 'Solaris Private Bank',
     tagline: 'Massima liquidita garantita subito e a ogni GP (ideale per coprire il Budget Cap)',
-    upfront: 30.0,
-    perRace: 2.8,
-    podiumBonus: 2.0,
-    winBonus: 4.0,
-    pointsBonus: 0.5
+    upfront: 16.5,
+    perRace: 1.5,
+    podiumBonus: 1.1,
+    winBonus: 2.2,
+    pointsBonus: 0.28
   },
   {
     id: 'veloce_fuel',
     name: 'Veloce Energy & Fuel',
     tagline: 'Fisso piu basso, ma premi altissimi su punti, podi e vittorie (da Top Team)',
-    upfront: 12.0,
-    perRace: 1.6,
-    podiumBonus: 5.5,
-    winBonus: 9.5,
-    pointsBonus: 1.4
+    upfront: 6.6,
+    perRace: 0.9,
+    podiumBonus: 3.0,
+    winBonus: 5.2,
+    pointsBonus: 0.77
   }
 ];
 

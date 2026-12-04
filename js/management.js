@@ -64,6 +64,9 @@ function advanceSingleDay(silent = false) {
   gameState.careerDay = (gameState.careerDay || 1) + 1;
   gameState.currentDate = addDaysToIsoDate(gameState.currentDate, 1);
 
+  // Addebito costi operativi mensili al cambio di mese
+  processMonthlyFixedCostsIfNeeded(silent);
+
   // Controllo completamento sviluppi R&D giocatore
   const remainingUpgrades = [];
   (gameState.pendingUpgrades || []).forEach(upg => {
@@ -164,6 +167,67 @@ function advanceSingleDay(silent = false) {
     saveGame();
     renderApp();
   }
+}
+
+function processMonthlyFixedCostsIfNeeded(silent = false) {
+  if (!gameState || !gameState.currentDate) return;
+  const curYm = gameState.currentDate.slice(0, 7);
+  if (!gameState.lastMonthlyBillingYm) {
+    gameState.lastMonthlyBillingYm = curYm;
+    return;
+  }
+  if (curYm <= gameState.lastMonthlyBillingYm) return;
+
+  gameState.lastMonthlyBillingYm = curYm;
+  const monthIdx = Math.max(0, Math.min(11, Number(curYm.slice(5, 7)) - 1));
+  const monthName = typeof MONTHS_IT !== 'undefined' ? MONTHS_IT[monthIdx] : curYm;
+
+  (gameState.teams || []).forEach(tm => {
+    const fixedCost = typeof getMonthlyFixedOperatingCost === 'function' ? getMonthlyFixedOperatingCost(tm) : 6.5;
+    if (tm.id === gameState.userTeamId) {
+      tm.budget = Number((tm.budget - fixedCost).toFixed(1));
+      gameState.newsFeed.unshift(`FINANZE (-€${fixedCost.toFixed(1)}M • Fuori Cap): Costi operativi mensili fabbrica, galleria del vento e personale (${monthName}).`);
+      if (!silent) {
+        showToast(`🏢 Costi operativi ${monthName}: -€${fixedCost.toFixed(1)}M (fabbrica & personale)`, 'info');
+      }
+    } else {
+      tm.budget = Math.max(15.0, Number((tm.budget - fixedCost).toFixed(1)));
+    }
+  });
+}
+
+function advanceWeekendToSessionDate(targetIsoDate) {
+  if (!gameState || !targetIsoDate) return;
+  if (!gameState.currentDate) gameState.currentDate = '2026-02-23';
+  if (gameState.offSeasonMarket?.active) {
+    showToast('Sei nella Finestra Invernale: completa il mercato o avvia la nuova stagione.', 'info');
+    return;
+  }
+  if (gameState.currentDate >= targetIsoDate) {
+    gameState.activeTab = 'weekend';
+    saveGame();
+    renderApp();
+    return;
+  }
+
+  let safety = 0;
+  while (gameState.currentDate < targetIsoDate && safety < 120) {
+    const check = canAdvanceFromCurrentWeekendDay();
+    if (!check.ok) {
+      showToast(`⛔ ${check.msg}`, 'danger');
+      saveGame();
+      renderApp();
+      return;
+    }
+    advanceSingleDay(true);
+    safety++;
+  }
+
+  gameState.isRaceWeekendActive = isCurrentDateInRaceWeekend();
+  gameState.activeTab = 'weekend';
+  showToast(`📅 Arrivati a ${formatCareerDateIT(gameState.currentDate)}: sessione sbloccata!`, 'success');
+  saveGame();
+  renderApp();
 }
 
 function advanceToNextWeekend() {
@@ -710,18 +774,23 @@ function setGarageCarTab(carNum) {
   renderApp();
 }
 
-const COMPONENT_POOL_RULES = {
-  pu: { limit: 4, penalty: 10, label: 'Power Unit' },
-  chassis: { limit: 4, penalty: 5, label: 'Cambio / Telaio' }
-};
+const COMPONENT_POOL_RULES = typeof COMPONENT_POOL_RULES_2026 !== 'undefined'
+  ? COMPONENT_POOL_RULES_2026
+  : {
+    pu: { limit: 4, penalty: 10, label: 'Power Unit' },
+    chassis: { limit: 4, penalty: 5, label: 'Cambio / Telaio' },
+    electronics: { limit: 3, penalty: 5, label: 'Elettronica / Centralina' }
+  };
 
 function requestReplaceCarComponent(carNum, slot) {
   ensureMarketAndAiDefaults();
   const team = getUserTeam();
   const rule = COMPONENT_POOL_RULES[slot];
   if (!team || !rule) return;
-  const pool = team.carComponentPools?.[carNum] || { puUsed: 1, chassisUsed: 1, gridPenalty: 0 };
-  const used = slot === 'pu' ? (pool.puUsed || 1) : (pool.chassisUsed || 1);
+  const pool = team.carComponentPools?.[carNum] || { puUsed: 1, chassisUsed: 1, electronicsUsed: 1, gridPenalty: 0 };
+  const used = slot === 'pu'
+    ? (pool.puUsed || 1)
+    : (slot === 'electronics' ? (pool.electronicsUsed || 1) : (pool.chassisUsed || 1));
 
   if (used >= rule.limit) {
     gameState.pendingComponentConfirm = {
@@ -759,16 +828,23 @@ function executeReplaceCarComponent(carNum, slot) {
   if (!team || !rule) return;
   team.carComponentPools = team.carComponentPools || createDefaultCarComponentPools();
   const pool = team.carComponentPools[carNum];
+  if (!pool) return;
+
   const parts = gameState.garageParts?.[team.id] || [];
   const part = parts.find(p => p.assignedCar === carNum && p.slot === slot);
-  if (!part || !pool) return;
+  if (part) part.wear = 0;
 
-  part.wear = 0;
   let newUsed = 1;
   if (slot === 'pu') {
+    pool.powerUnitWear = 0;
     pool.puUsed = (pool.puUsed || 1) + 1;
     newUsed = pool.puUsed;
+  } else if (slot === 'electronics') {
+    pool.electronicsWear = 0;
+    pool.electronicsUsed = (pool.electronicsUsed || 1) + 1;
+    newUsed = pool.electronicsUsed;
   } else {
+    pool.gearboxWear = 0;
     pool.chassisUsed = (pool.chassisUsed || 1) + 1;
     newUsed = pool.chassisUsed;
   }
@@ -1482,6 +1558,66 @@ function applyGarageUpgradeToTeam(team, area, gain, targetCar = 'both') {
   }
 }
 
+function triggerAiPreSeasonDevelopment() {
+  if (!gameState || !Array.isArray(gameState.teams)) return;
+  ensureMarketAndAiDefaults();
+  const capLimit = getBudgetCapLimit();
+  const aiTeamsSorted = gameState.teams
+    .filter(t => t.id !== gameState.userTeamId)
+    .sort((a, b) => ((b.aero + b.pu + b.chassis) / 3 + b.prestige * 0.25) - ((a.aero + a.pu + a.chassis) / 3 + a.prestige * 0.25));
+
+  aiTeamsSorted.forEach((tm, idx) => {
+    const existing = (gameState.aiPendingUpgrades || []).filter(u => u.teamId === tm.id);
+    if (existing.length >= 2) return;
+
+    const targetProjects = idx < 5 ? 2 : (idx < 8 ? 1 : 0);
+    if (targetProjects <= 0) return;
+
+    const areasSorted = [
+      { k: 'aero', v: tm.aero },
+      { k: 'pu', v: tm.pu },
+      { k: 'chassis', v: tm.chassis }
+    ].sort((a, b) => a.v - b.v);
+
+    for (let slotIdx = existing.length; slotIdx < targetProjects; slotIdx++) {
+      const capRem = Number((capLimit - (tm.capSpent || 0)).toFixed(1));
+      const spendableCash = Number((tm.budget - 20.0).toFixed(1));
+      const tier = (idx < 5 && slotIdx === 0 && spendableCash >= RND_TIERS.standard.cost && capRem >= RND_TIERS.standard.cost)
+        ? RND_TIERS.standard
+        : RND_TIERS.minor;
+
+      if (spendableCash < tier.cost || capRem < tier.cost) continue;
+
+      const chosenArea = areasSorted[slotIdx % areasSorted.length].k;
+      const { gain: previewGain } = computeEffectiveUpgradeGain(tm[chosenArea], tier.gain);
+      // Simula lavori avviati già a Gennaio/inizio Febbraio per portare aggiornamenti nei primi GP
+      const staggeredDays = tier.id === 'standard'
+        ? (20 + Math.floor(Math.random() * 11))
+        : (10 + Math.floor(Math.random() * 8));
+
+      tm.budget = Number((tm.budget - tier.cost).toFixed(1));
+      tm.capSpent = Number(((tm.capSpent || 0) + tier.cost).toFixed(1));
+      tm.aiTotalUpgradesSeason = (tm.aiTotalUpgradesSeason || 0) + 1;
+      if (typeof recordTelemetryUpgradeStarted === 'function') {
+        recordTelemetryUpgradeStarted(tm.id, tier.id, tier.cost);
+      }
+
+      gameState.aiPendingUpgrades.push({
+        id: `ai_pre_${tm.id}_${slotIdx}_${Math.random().toString(36).slice(2, 6)}`,
+        teamId: tm.id,
+        area: chosenArea,
+        tierKey: tier.id,
+        tierLabel: tier.label,
+        baseGain: tier.gain,
+        gain: previewGain,
+        corrRisk: tier.corrRisk ?? 0.12,
+        daysLeft: staggeredDays,
+        cost: tier.cost
+      });
+    }
+  });
+}
+
 function processAiDailyUpdates() {
   if (!gameState || !gameState.teams) return;
   ensureMarketAndAiDefaults();
@@ -1932,8 +2068,8 @@ function processOffSeasonRegulations(sortedTeamsLastSeason) {
   if (!gameState) return;
   const isMajorRegChange = ((gameState.season + 1) % 3 === 0); // Cambio regolamentare più deciso ogni 3 anni (es. 2028, 2031)
   const userNextSeasonInv = Number(gameState.nextSeasonResearchInvested || 0);
-  const resetMitigation = Math.min(0.16, (userNextSeasonInv / 5) * 0.038);
-  const userResearchBoost = Math.min(2.4, (userNextSeasonInv / 5) * 0.40);
+  const resetMitigation = Math.min(0.18, (userNextSeasonInv / 5) * 0.04);
+  const userResearchBoost = Math.min(2.0, (userNextSeasonInv / 5) * 0.35);
 
   sortedTeamsLastSeason.forEach((sortedTm, rankIdx) => {
     const tm = getTeam(sortedTm.id);
@@ -1942,23 +2078,23 @@ function processOffSeasonRegulations(sortedTeamsLastSeason) {
     // Aggiorna obiettivo scuderia in base al piazzamento reale dell'ultima stagione
     tm.objective = Math.max(1, Math.min(10, rankIdx + 1));
 
-    // Convergenza regolamentare: per il giocatore viene attenuata dagli investimenti Ricerca Prossima Stagione
-    const baseReset = isMajorRegChange ? 0.32 : 0.18;
+    // Convergenza regolamentare: perdita del 30% sul vantaggio sopra la soglia base 78 (attenuabile con R&D Prossima Stagione)
+    const baseReset = isMajorRegChange ? 0.36 : 0.30;
     const resetFactor = tm.id === gameState.userTeamId
-      ? Math.max(0.05, baseReset - resetMitigation)
+      ? Math.max(0.08, baseReset - resetMitigation)
       : baseReset;
-    const baseline = 79.0;
+    const baseline = 78.0;
 
     ['aero', 'pu', 'chassis'].forEach(stat => {
       const cur = tm[stat] || 80;
       let nextVal = cur - Math.max(0, cur - baseline) * resetFactor;
 
-      // Sviluppo invernale delle scuderie IA proporzionato al budget/prestigio + leggera variabilità tecnica
+      // Sviluppo invernale delle scuderie IA proporzionato al prestigio + variabilità contenuta
       if (tm.id !== gameState.userTeamId) {
-        const winterRoll = 0.6 + (tm.prestige / 100) * 1.4 + (Math.random() * 1.8 - 0.5);
+        const winterRoll = 0.4 + (tm.prestige / 100) * 1.1 + (Math.random() * 0.9 - 0.35);
         nextVal += winterRoll;
       } else {
-        nextVal += 0.9 + userResearchBoost;
+        nextVal += 0.6 + userResearchBoost;
       }
 
       tm[stat] = Number(Math.max(72, Math.min(97, nextVal)).toFixed(1));
@@ -1999,9 +2135,26 @@ function processOffSeasonRegulations(sortedTeamsLastSeason) {
   gameState.lastMediaDayRound = null;
 
   const regMsg = isMajorRegChange
-    ? `Nuovo ciclo tecnico ${gameState.season + 1}: rimescolamento aerodinamico e aggiornamento delle forze in pista!`
-    : `Test invernali ${gameState.season + 1}: tutte le scuderie hanno portato gli aggiornamenti di inizio anno.`;
+    ? `Nuovo ciclo tecnico ${gameState.season + 1}: rimescolamento aerodinamico e reset regolamentare!`
+    : `Test invernali ${gameState.season + 1}: applicato il riequilibrio tecnico invernale (-30% sopra soglia 78).`;
   pushMediaQuote('Regolamento FIA', regMsg);
+}
+
+function applyWinterMoraleReset() {
+  if (!gameState) return;
+  const resetOne = (d) => {
+    const oldMorale = typeof getDriverMorale === 'function' ? getDriverMorale(d) : (d.morale ?? d.mood ?? 65);
+    const nextMorale = Math.round(65 + (oldMorale - 65) * 0.25);
+    if (typeof setDriverMorale === 'function') {
+      setDriverMorale(d, nextMorale);
+    } else {
+      d.morale = nextMorale;
+      d.mood = nextMorale;
+    }
+    d.lowMoraleStreak = 0;
+  };
+  (gameState.drivers || []).forEach(resetOne);
+  (gameState.freeAgents || []).forEach(resetOne);
 }
 
 function openOffSeasonMarketWindow() {
@@ -2030,7 +2183,7 @@ function openOffSeasonMarketWindow() {
   }
 
   sortedTeams.forEach((t, idx) => {
-    const prize = FOM_PRIZE_POOL[idx] || 60.0;
+    const prize = FOM_PRIZE_POOL[idx] || 33.0;
     const wages = getDriversWageBill(t.id);
     t.budget = Number((t.budget + prize - wages).toFixed(1));
     if (t.id !== gameState.userTeamId && t.budget < 22.0) {
@@ -2086,6 +2239,8 @@ function openOffSeasonMarketWindow() {
   const officialDeals = finalizePreAgreementsForWindow();
   // 2. Mercato IA di apertura finestra (senza forzare il rinnovo ponte utente: l'utente ha 3 settimane per decidere!)
   processOffSeasonAiMarket({ skipUserBridge: true });
+  // 3. Reset invernale parziale del morale verso il valore neutro del 65%
+  applyWinterMoraleReset();
 
   const startDate = gameState.currentDate || `${gameState.season}-12-07`;
   const endDate = addDaysToIsoDate(startDate, 21);
@@ -2099,7 +2254,7 @@ function openOffSeasonMarketWindow() {
   gameState.isRaceWeekendActive = false;
   gameState.activeTab = 'market';
 
-  pushMediaQuote('Mercato Invernale', `Aperta la Finestra Trasferimenti Invernale (21 giorni fino al ${formatCareerDateIT(endDate)}): trattative libere prima dei test ${gameState.season + 1}!`);
+  pushMediaQuote('Mercato Invernale', `Aperta la Finestra Trasferimenti Invernale (21 giorni fino al ${formatCareerDateIT(endDate)}): reset morale verso il 65% e trattative aperte!`);
   showToast(`❄️ Finestra Mercato Invernale aperta (21 giorni)!`, 'success');
   saveGame();
 
@@ -2151,15 +2306,18 @@ function startNewSeasonAfterOffSeason(silent = false) {
   gameState.season += 1;
   gameState.round = 1;
 
-  if (typeof resetSeasonSnapshotAndTelemetry === 'function') {
-    resetSeasonSnapshotAndTelemetry();
-  }
-
   const feb22 = new Date(Date.UTC(gameState.season, 1, 22));
   const offsetToMonday = (8 - feb22.getUTCDay()) % 7;
   feb22.setUTCDate(feb22.getUTCDate() + offsetToMonday);
   gameState.currentDate = toIsoDateUTC(feb22);
+  gameState.lastMonthlyBillingYm = gameState.currentDate.slice(0, 7);
   gameState.isRaceWeekendActive = false;
+
+  if (typeof resetSeasonSnapshotAndTelemetry === 'function') {
+    resetSeasonSnapshotAndTelemetry();
+  }
+
+  triggerAiPreSeasonDevelopment();
 
   if (typeof initWeekendState === 'function') {
     gameState.weekend = initWeekendState(1, gameState.userTeamId, gameState.drivers);

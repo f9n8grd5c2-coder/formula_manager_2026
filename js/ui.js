@@ -602,9 +602,9 @@ function renderRndView() {
               <div class="h-full transition-all ${capPct >= 90 ? 'bg-red-500' : (capPct >= 75 ? 'bg-amber-400' : 'bg-sky-400')}" style="width:${capPct}%"></div>
             </div>
           </div>
-          <div class="flex items-center justify-between text-[10px] text-slate-400 font-mono-num pt-0.5">
-            <span>Ingaggi: €${driverWages.toFixed(1)}M (fuori Cap)</span>
-            <span>FOM fine anno: per pos. Costruttori</span>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 font-mono-num pt-0.5 gap-2">
+            <span>Ingaggi: €${driverWages.toFixed(1)}M · Fissi: €${(typeof getMonthlyFixedOperatingCost === 'function' ? getMonthlyFixedOperatingCost(team) : 6.5).toFixed(1)}M/mese</span>
+            <span class="shrink-0">Fuori Cap</span>
           </div>
         </div>
 
@@ -658,8 +658,12 @@ function renderRndView() {
         </div>
 
         ${rndSec === 'garage' ? (() => {
-          const pool = team.carComponentPools?.[carTab] || { puUsed: 1, chassisUsed: 1, gridPenalty: 0 };
+          const pool = team.carComponentPools?.[carTab] || { puUsed: 1, chassisUsed: 1, electronicsUsed: 1, powerUnitWear: 0, gearboxWear: 0, electronicsWear: 0, gridPenalty: 0 };
           const compConfirm = gameState.pendingComponentConfirm;
+          const elWearVal = Math.round(pool.electronicsWear ?? 0);
+          const elUsedCnt = pool.electronicsUsed || 1;
+          const elWillPen = elUsedCnt >= 3;
+          const elWearCls = elWearVal >= 70 ? 'text-red-400 font-black' : (elWearVal >= 45 ? 'text-amber-300 font-bold' : 'text-emerald-400');
           return `
           <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -681,6 +685,7 @@ function renderRndView() {
               <span class="text-slate-400">Quota FIA Auto #${carTab}:</span>
               <span class="${(pool.puUsed || 1) >= 4 ? 'text-red-400 font-black' : 'text-sky-300 font-bold'}">PU ${pool.puUsed || 1}/4</span>
               <span class="${(pool.chassisUsed || 1) >= 4 ? 'text-red-400 font-black' : 'text-sky-300 font-bold'}">Cambio ${pool.chassisUsed || 1}/4</span>
+              <span class="${elUsedCnt >= 3 ? 'text-red-400 font-black' : 'text-sky-300 font-bold'}">Elettr. ${elUsedCnt}/3</span>
               ${(pool.gridPenalty || 0) > 0
                 ? `<span class="text-red-400 font-black">⚖️ Penalità Griglia: +${pool.gridPenalty} pos.</span>`
                 : `<span class="text-emerald-400 font-bold">0 penalità</span>`}
@@ -701,7 +706,10 @@ function renderRndView() {
 
             <div class="space-y-2">
               ${parts.map(p => {
-                const wearVal = Math.round(p.wear || 0);
+                const rawWear = p.slot === 'pu'
+                  ? (pool.powerUnitWear ?? p.wear ?? 0)
+                  : (p.slot === 'chassis' ? (pool.gearboxWear ?? p.wear ?? 0) : (p.wear ?? 0));
+                const wearVal = Math.round(rawWear);
                 const wearColor = wearVal >= 70 ? 'text-red-400 font-black' : (wearVal >= 45 ? 'text-amber-300 font-bold' : 'text-emerald-400');
                 const isRegulated = p.slot === 'pu' || p.slot === 'chassis';
                 const usedCnt = p.slot === 'pu' ? (pool.puUsed || 1) : (pool.chassisUsed || 1);
@@ -736,6 +744,23 @@ function renderRndView() {
                   </div>
                 `;
               }).join('')}
+
+              <div class="bg-f1bg p-3 rounded-xl border ${elWearVal >= 70 ? 'border-red-500/60' : 'border-f1border/70'} space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div>
+                    <div class="text-xs font-extrabold text-white">${team.short} Centralina & Elettronica (CE/ES)</div>
+                    <div class="text-[10px] text-slate-400 font-mono-num">
+                      Elettronica FIA · Quota ${elUsedCnt}/3 · <span class="${elWearCls}">Usura ${elWearVal}%</span>
+                    </div>
+                  </div>
+                  <button onclick="requestReplaceCarComponent(${carTab}, 'electronics')" class="px-2 py-1.5 rounded-lg text-[10px] font-extrabold border shrink-0 ${elWillPen ? 'bg-red-950/70 hover:bg-red-900 border-red-500/60 text-red-200' : 'bg-emerald-900/60 hover:bg-emerald-800 border-emerald-500/50 text-emerald-200'}">
+                    ${elWillPen ? 'Sostituisci (+5P)' : `Nuova (${elUsedCnt}/3)`}
+                  </button>
+                </div>
+                <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div class="h-full transition-all ${elWearVal >= 70 ? 'bg-red-500' : (elWearVal >= 45 ? 'bg-amber-400' : 'bg-emerald-400')}" style="width:${elWearVal}%"></div>
+                </div>
+              </div>
             </div>
 
             <div class="pt-1 border-t border-f1border/60 space-y-1.5">
@@ -1143,7 +1168,7 @@ function renderStandingsView() {
         <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2">
           <h2 class="text-sm font-black uppercase tracking-wider text-amber-300">Classifica Costruttori ${gameState.season}</h2>
           ${sortedTeams.map((t, idx) => {
-            const prize = FOM_PRIZE_POOL[idx] || 60.0;
+            const prize = FOM_PRIZE_POOL[idx] || 33.0;
             const carAvg = ((t.aero + t.pu + t.chassis) / 3).toFixed(1);
             return `
               <div class="flex items-center justify-between bg-f1bg px-3 py-2 rounded-xl border ${t.id === gameState.userTeamId ? 'border-f1red' : 'border-f1border/60'} text-xs">
@@ -1433,8 +1458,28 @@ function renderFpPhase(w, track, uDrivers) {
     ? getFpTelemetryPreview(w, slot)
     : { setupDeltaSec: 0, qualiDeltaSec: 0, raceDeltaSec: 0, tyreWearRedPct: 0 };
 
+  const gate = typeof getWeekendSessionDateGate === 'function'
+    ? getWeekendSessionDateGate(w)
+    : { isLocked: false, requiredDate: '', shortDateLabel: '', requiredDateLabel: '', sessionLabel: 'Prove Libere', sat: '' };
+  const cur = gameState.currentDate || '2026-02-23';
+  const nextIsQualiLocked = w.fp.session >= maxSessions && (w.hasSprint ? cur < gate.fri : cur < gate.sat);
+  const nextQualiDate = w.hasSprint ? gate.fri : gate.sat;
+  const nextQualiShort = typeof formatShortDateIT === 'function' ? formatShortDateIT(nextQualiDate) : nextQualiDate;
+
   return `
     <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
+      ${gate.isLocked ? `
+        <div class="bg-amber-950/55 border border-amber-500/60 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div>
+            <div class="text-xs font-black text-amber-300">🔒 ${gate.sessionLabel} bloccata cronologicamente</div>
+            <div class="text-[11px] text-slate-200">Disponibile da <strong>${gate.shortDateLabel}</strong> (${gate.requiredDateLabel}).</div>
+          </div>
+          <button type="button" onclick="advanceWeekendToSessionDate('${gate.requiredDate}')" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shrink-0">
+            ⏭ Avanza al giorno della sessione (${gate.shortDateLabel})
+          </button>
+        </div>
+      ` : ''}
+
       <div class="flex items-center justify-between">
         <div>
           <div class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Prove Libere FP${w.fp.session}/${maxSessions}</div>
@@ -1510,11 +1555,15 @@ function renderFpPhase(w, track, uDrivers) {
       </div>
 
       <div class="grid grid-cols-2 gap-2 pt-1">
-        <button onclick="runFpStint()" class="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-extrabold text-xs text-white">
-          ▶ Run Entrambi (${w.fp.runsLeftInSession})
+        <button ${gate.isLocked ? 'disabled' : ''} onclick="runFpStint()" class="py-2.5 px-3 rounded-xl font-extrabold text-xs ${gate.isLocked ? 'bg-slate-800 text-slate-500 opacity-55 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-500 text-white'}">
+          ${gate.isLocked ? `🔒 Disponibile da ${gate.shortDateLabel}` : `▶ Run Entrambi (${w.fp.runsLeftInSession})`}
         </button>
-        <button onclick="advanceFpSession()" class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-f1border font-extrabold text-xs text-white">
-          ${w.fp.session < maxSessions ? `Avanti a FP${w.fp.session + 1} →` : (w.hasSprint ? 'Qualifiche Sprint →' : 'Vai alle Qualifiche →')}
+        <button ${nextIsQualiLocked ? 'disabled' : ''} onclick="advanceFpSession()" class="py-2.5 px-3 rounded-xl border border-f1border font-extrabold text-xs ${nextIsQualiLocked ? 'bg-slate-900 text-slate-500 opacity-55 cursor-not-allowed' : 'bg-slate-800 hover:bg-slate-700 text-white'}">
+          ${w.fp.session < maxSessions
+            ? `Avanti a FP${w.fp.session + 1} →`
+            : (nextIsQualiLocked
+              ? `🔒 Qualifiche da ${nextQualiShort}`
+              : (w.hasSprint ? 'Qualifiche Sprint →' : 'Vai alle Qualifiche →'))}
         </button>
       </div>
     </div>
@@ -1848,7 +1897,7 @@ function renderStrategyConfiguratorBlock(track, uDrivers, isLiveOverlay = false)
               </div>
             ` : ''}
             ${!isLiveOverlay && carWear.maxWear >= 70 ? `
-              <div class="text-[10px] font-bold text-amber-300">⚠️ Componenti usurati (PU ${carWear.puWear}% · Cambio ${carWear.chassisWear}%): rischio calo/guasto in gara.</div>
+              <div class="text-[10px] font-bold text-amber-300">⚠️ Componenti usurati (PU ${carWear.powerUnitWear ?? carWear.puWear}% · Cambio ${carWear.gearboxWear ?? carWear.chassisWear}% · Elettr. ${carWear.electronicsWear ?? 0}%): rischio calo/guasto in gara.</div>
             ` : ''}
 ${!isLiveOverlay && st.recommended ? `
               <div class="bg-sky-950/35 border border-sky-500/40 rounded-xl p-2.5 space-y-1.5">
@@ -1942,11 +1991,33 @@ ${!isLiveOverlay && st.recommended ? `
         <button onclick="toggleLiveRaceStrategyModal(false)" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-black text-xs text-white">
           ✅ APPLICA STRATEGIA E RIPRENDI GARA
         </button>
-      ` : `
-        <button onclick="startLiveRace()" class="w-full py-3 rounded-xl bg-f1red hover:bg-red-600 font-black text-sm text-white shadow-lg shadow-f1red/25">
-          🚦 SEMAFORI VERDI — AL VIA DEL GP!
-        </button>
-      `}
+      ` : (() => {
+        const raceGate = typeof getWeekendSessionDateGate === 'function'
+          ? getWeekendSessionDateGate(gameState.weekend)
+          : { isLocked: false };
+        if (raceGate.isLocked) {
+          return `
+            <div class="space-y-2">
+              <div class="bg-amber-950/50 border border-amber-500/60 rounded-xl p-2.5 text-[11px] text-amber-200 font-bold text-center">
+                🔒 Gran Premio disponibile da ${raceGate.shortDateLabel} (${raceGate.requiredDateLabel})
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button disabled class="w-full py-3 rounded-xl bg-slate-800 border border-f1border text-slate-500 font-black text-xs cursor-not-allowed">
+                  🔒 Disponibile da ${raceGate.shortDateLabel}
+                </button>
+                <button type="button" onclick="advanceWeekendToSessionDate('${raceGate.requiredDate}')" class="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow-lg">
+                  ⏭ Avanza al giorno della sessione (${raceGate.shortDateLabel})
+                </button>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <button onclick="startLiveRace()" class="w-full py-3 rounded-xl bg-f1red hover:bg-red-600 font-black text-sm text-white shadow-lg shadow-f1red/25">
+            🚦 SEMAFORI VERDI — AL VIA DEL GP!
+          </button>
+        `;
+      })()}
     </div>
   `;
 }
@@ -2051,9 +2122,33 @@ function renderPreSprintStrategy(w, track, uDrivers) {
         `;
       }).join('')}
 
-      <button onclick="startLiveSprintRace()" class="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm shadow-lg">
-        ⚡ PARTENZA GARA SPRINT (${sprintLaps} GIRI)!
-      </button>
+      ${(() => {
+        const sprintGate = typeof getWeekendSessionDateGate === 'function'
+          ? getWeekendSessionDateGate(w)
+          : { isLocked: false };
+        if (sprintGate.isLocked) {
+          return `
+            <div class="space-y-2">
+              <div class="bg-amber-950/50 border border-amber-500/60 rounded-xl p-2.5 text-[11px] text-amber-200 font-bold text-center">
+                🔒 Gara Sprint disponibile da ${sprintGate.shortDateLabel} (${sprintGate.requiredDateLabel})
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button disabled class="w-full py-3 rounded-xl bg-slate-800 border border-f1border text-slate-500 font-black text-xs cursor-not-allowed">
+                  🔒 Disponibile da ${sprintGate.shortDateLabel}
+                </button>
+                <button type="button" onclick="advanceWeekendToSessionDate('${sprintGate.requiredDate}')" class="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow-lg">
+                  ⏭ Avanza al giorno della sessione (${sprintGate.shortDateLabel})
+                </button>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <button onclick="startLiveSprintRace()" class="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm shadow-lg">
+            ⚡ PARTENZA GARA SPRINT (${sprintLaps} GIRI)!
+          </button>
+        `;
+      })()}
     </div>
   `;
 }
@@ -2251,7 +2346,7 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
                 ` : (wearPct >= 75 ? `
                   <div class="text-[10px] font-bold text-amber-300">⚠️ Usura critica (${wearPct}%): calo netto sul ritmo!</div>
                 ` : (carWear.maxWear >= 70 ? `
-                  <div class="text-[10px] font-bold text-amber-300">⚠️ Componenti auto usurati (PU ${carWear.puWear}% · Cambio ${carWear.chassisWear}%)</div>
+                  <div class="text-[10px] font-bold text-amber-300">⚠️ Componenti auto usurati (PU ${carWear.powerUnitWear ?? carWear.puWear}% · Cambio ${carWear.gearboxWear ?? carWear.chassisWear}% · Elettr. ${carWear.electronicsWear ?? 0}%)</div>
                 ` : '')))}
                 <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
                   <div id="car-wear-bar-${uc.driverId}" class="h-full transition-all ${wearBarColor}" style="width:${lifePct}%"></div>
@@ -2542,13 +2637,37 @@ function renderWeekendView() {
   const w = gameState.weekend;
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
   const uDrivers = getUserDrivers();
+  const sessionGate = typeof getWeekendSessionDateGate === 'function'
+    ? getWeekendSessionDateGate(w)
+    : { isLocked: false, requiredDate: '', requiredDateLabel: '', shortDateLabel: '', sessionLabel: '' };
 
-  if (w.phase === 'sprint_quali' && !w.sprintQuali) {
+  if (w.phase === 'sprint_quali' && !w.sprintQuali && !sessionGate.isLocked) {
     initLiveQualifyingSession(true);
   }
-  if (w.phase === 'quali' && !w.quali) {
+  if (w.phase === 'quali' && !w.quali && !sessionGate.isLocked) {
     initLiveQualifyingSession(false);
   }
+
+  const isQualiGateLocked = (w.phase === 'sprint_quali' && (!w.sprintQuali || sessionGate.isLocked))
+    || (w.phase === 'quali' && (!w.quali || sessionGate.isLocked));
+
+  const renderChronologicalLockCard = (gate) => `
+    <div class="bg-f1card border border-amber-500/60 rounded-2xl p-5 space-y-3 text-center">
+      <div class="text-xs font-black uppercase tracking-wider text-amber-300">🔒 Sessione Bloccata Cronologicamente</div>
+      <div class="text-base font-extrabold text-white">${gate.sessionLabel} — Disponibile da ${gate.shortDateLabel}</div>
+      <p class="text-xs text-slate-300">
+        La data attuale della carriera è <strong>${formatCareerDateIT(gameState.currentDate || '2026-02-23')}</strong>. Questa sessione si svolge <strong>${gate.requiredDateLabel}</strong>.
+      </p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 max-w-md mx-auto">
+        <button disabled class="py-2.5 px-3 rounded-xl bg-slate-800 border border-f1border text-xs font-extrabold text-slate-500 cursor-not-allowed">
+          🔒 Disponibile da ${gate.shortDateLabel}
+        </button>
+        <button type="button" onclick="advanceWeekendToSessionDate('${gate.requiredDate}')" class="py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-black text-slate-950 shadow-lg">
+          ⏭ Avanza al giorno della sessione (${gate.shortDateLabel})
+        </button>
+      </div>
+    </div>
+  `;
 
   return `
     <div class="p-4 space-y-3.5 pb-6">
@@ -2564,11 +2683,11 @@ function renderWeekendView() {
       </div>
 
       ${w.phase === 'fp' ? renderFpPhase(w, track, uDrivers) : ''}
-      ${w.phase === 'sprint_quali' ? renderLiveQualiPhase(w, track, true) : ''}
+      ${w.phase === 'sprint_quali' ? (isQualiGateLocked ? renderChronologicalLockCard(sessionGate) : renderLiveQualiPhase(w, track, true)) : ''}
       ${w.phase === 'sprint_strategy' ? renderPreSprintStrategy(w, track, uDrivers) : ''}
       ${w.phase === 'sprint_race' ? renderLiveRacePhase(w, track, uDrivers, true) : ''}
       ${w.phase === 'sprint_summary' ? renderSprintSummaryPhase(w) : ''}
-      ${w.phase === 'quali' ? renderLiveQualiPhase(w, track, false) : ''}
+      ${w.phase === 'quali' ? (isQualiGateLocked ? renderChronologicalLockCard(sessionGate) : renderLiveQualiPhase(w, track, false)) : ''}
       ${w.phase === 'strategy' ? renderPreRaceStrategy(w, track, uDrivers) : ''}
       ${w.phase === 'race' ? renderLiveRacePhase(w, track, uDrivers, false) : ''}
       ${w.phase === 'summary' ? renderRaceSummaryPhase(w) : ''}

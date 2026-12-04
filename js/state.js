@@ -80,6 +80,63 @@ function getRoundWeekendDates(roundNum, seasonYear) {
   return { fri, sat, sun, isSaturdayRace: !!tr.isSaturdayRace };
 }
 
+function formatShortDateIT(isoStr) {
+  const dt = parseIsoDateUTC(isoStr);
+  const wd = WEEKDAYS_IT[dt.getUTCDay()];
+  const day = dt.getUTCDate();
+  const mon = MONTHS_IT[dt.getUTCMonth()];
+  return `${wd} ${day} ${mon}`;
+}
+
+function getWeekendSessionDateGate(weekend = null, roundNum = null, seasonYear = null) {
+  const w = weekend || gameState?.weekend || { phase: 'fp', hasSprint: false, fp: { session: 1 } };
+  const rNum = roundNum || w.round || gameState?.round || 1;
+  const sYr = seasonYear || gameState?.season || 2026;
+  const { fri, sat, sun, isSaturdayRace } = getRoundWeekendDates(rNum, sYr);
+  const cur = gameState?.currentDate || '2026-02-23';
+
+  let requiredDate = fri;
+  let sessionLabel = 'Prove Libere FP1';
+
+  if (w.phase === 'fp') {
+    const sessNum = w.fp?.session || 1;
+    if (!w.hasSprint && sessNum >= 3) {
+      requiredDate = sat;
+      sessionLabel = 'Prove Libere FP3';
+    } else {
+      requiredDate = fri;
+      sessionLabel = `Prove Libere FP${sessNum}`;
+    }
+  } else if (w.phase === 'sprint_quali') {
+    requiredDate = fri;
+    sessionLabel = 'Qualifica Sprint';
+  } else if (w.phase === 'sprint_strategy' || w.phase === 'sprint_race') {
+    requiredDate = sat;
+    sessionLabel = 'Gara Sprint';
+  } else if (w.phase === 'sprint_summary' || w.phase === 'quali') {
+    requiredDate = sat;
+    sessionLabel = 'Qualifiche GP';
+  } else if (w.phase === 'strategy' || w.phase === 'race') {
+    requiredDate = sun;
+    sessionLabel = 'Gara GP';
+  } else {
+    requiredDate = sun;
+    sessionLabel = 'Riepilogo GP';
+  }
+
+  return {
+    requiredDate,
+    requiredDateLabel: formatCareerDateIT(requiredDate),
+    shortDateLabel: formatShortDateIT(requiredDate),
+    isLocked: cur < requiredDate,
+    sessionLabel,
+    fri,
+    sat,
+    sun,
+    isSaturdayRace
+  };
+}
+
 function isCurrentDateInRaceWeekend() {
   if (!gameState || gameState.offSeasonMarket?.active) return false;
   const cur = gameState.currentDate || '2026-02-23';
@@ -346,9 +403,17 @@ function createDefaultTrainingXp() {
 
 function createDefaultCarComponentPools() {
   return {
-    1: { puUsed: 1, chassisUsed: 1, gridPenalty: 0 },
-    2: { puUsed: 1, chassisUsed: 1, gridPenalty: 0 }
+    1: { puUsed: 1, chassisUsed: 1, electronicsUsed: 1, powerUnitWear: 0, gearboxWear: 0, electronicsWear: 0, gridPenalty: 0 },
+    2: { puUsed: 1, chassisUsed: 1, electronicsUsed: 1, powerUnitWear: 0, gearboxWear: 0, electronicsWear: 0, gridPenalty: 0 }
   };
+}
+
+function getMonthlyFixedOperatingCost(team) {
+  const minCost = typeof MONTHLY_OPERATING_COST_RANGE !== 'undefined' ? MONTHLY_OPERATING_COST_RANGE.min : 5.5;
+  const maxCost = typeof MONTHLY_OPERATING_COST_RANGE !== 'undefined' ? MONTHLY_OPERATING_COST_RANGE.max : 7.5;
+  const prestige = Math.max(65, Math.min(96, Number(team?.prestige ?? 78)));
+  const ratio = (prestige - 65) / 31;
+  return Number((minCost + ratio * (maxCost - minCost)).toFixed(1));
 }
 
 function createDefaultPitCrew(team = null) {
@@ -422,23 +487,44 @@ function createInitialGaragePartsForTeam(team) {
 }
 
 function getDriverCarWearState(driverId) {
-  if (!gameState || !driverId) return { carNum: 1, puWear: 0, chassisWear: 0, maxWear: 0, pendingGridPenalty: 0 };
+  const empty = {
+    carNum: 1,
+    puWear: 0,
+    powerUnitWear: 0,
+    chassisWear: 0,
+    gearboxWear: 0,
+    electronicsWear: 0,
+    maxWear: 0,
+    pendingGridPenalty: 0,
+    puUsed: 1,
+    gearboxUsed: 1,
+    electronicsUsed: 1
+  };
+  if (!gameState || !driverId) return empty;
   const drv = (gameState.drivers || []).find(d => d.id === driverId);
-  if (!drv || !drv.teamId) return { carNum: 1, puWear: 0, chassisWear: 0, maxWear: 0, pendingGridPenalty: 0 };
+  if (!drv || !drv.teamId) return empty;
   const tm = getTeam(drv.teamId);
   const carNum = getDriverAssignedCarNumber(driverId);
   const parts = (gameState.garageParts?.[drv.teamId] || []).filter(p => p.assignedCar === carNum);
   const puPart = parts.find(p => p.slot === 'pu');
   const chPart = parts.find(p => p.slot === 'chassis');
-  const puWear = Math.round(puPart?.wear || 0);
-  const chassisWear = Math.round(chPart?.wear || 0);
-  const pendingGridPenalty = Number(tm?.carComponentPools?.[carNum]?.gridPenalty || 0);
+  const pool = tm?.carComponentPools?.[carNum] || {};
+  const powerUnitWear = Math.max(0, Math.min(100, Math.round(pool.powerUnitWear ?? puPart?.wear ?? 0)));
+  const gearboxWear = Math.max(0, Math.min(100, Math.round(pool.gearboxWear ?? chPart?.wear ?? 0)));
+  const electronicsWear = Math.max(0, Math.min(100, Math.round(pool.electronicsWear ?? 0)));
+  const pendingGridPenalty = Number(pool.gridPenalty || 0);
   return {
     carNum,
-    puWear,
-    chassisWear,
-    maxWear: Math.max(puWear, chassisWear),
-    pendingGridPenalty
+    puWear: powerUnitWear,
+    powerUnitWear,
+    chassisWear: gearboxWear,
+    gearboxWear,
+    electronicsWear,
+    maxWear: Math.max(powerUnitWear, gearboxWear, electronicsWear),
+    pendingGridPenalty,
+    puUsed: Number(pool.puUsed || 1),
+    gearboxUsed: Number(pool.chassisUsed || 1),
+    electronicsUsed: Number(pool.electronicsUsed || 1)
   };
 }
 
@@ -1289,6 +1375,9 @@ function ensureMarketAndAiDefaults() {
   if (typeof gameState.nextSeasonResearchInvested !== 'number') gameState.nextSeasonResearchInvested = 0.0;
   if (typeof gameState.recentUpgradeCompletedDay !== 'number') gameState.recentUpgradeCompletedDay = 0;
   if (typeof gameState.recentUpgradeCompletedRound !== 'number') gameState.recentUpgradeCompletedRound = 0;
+  if (!gameState.lastMonthlyBillingYm) {
+    gameState.lastMonthlyBillingYm = (gameState.currentDate || '2026-02-23').slice(0, 7);
+  }
 
   (gameState.teams || []).forEach(t => {
     if (typeof t.capSpent !== 'number') t.capSpent = 0.0;
@@ -1298,13 +1387,25 @@ function ensureMarketAndAiDefaults() {
     if (!t.carComponentPools || !t.carComponentPools[1] || !t.carComponentPools[2]) {
       t.carComponentPools = createDefaultCarComponentPools();
     }
-    if (!t.pitCrew || typeof t.pitCrew.skill !== 'number') {
-      t.pitCrew = createDefaultPitCrew(t);
-    }
     const parts = gameState.garageParts?.[t.id] || [];
     parts.forEach(p => {
       if (typeof p.wear !== 'number') p.wear = 0;
     });
+    [1, 2].forEach(cNum => {
+      const pool = t.carComponentPools[cNum];
+      const puPart = parts.find(p => p.assignedCar === cNum && p.slot === 'pu');
+      const chPart = parts.find(p => p.assignedCar === cNum && p.slot === 'chassis');
+      if (typeof pool.puUsed !== 'number') pool.puUsed = 1;
+      if (typeof pool.chassisUsed !== 'number') pool.chassisUsed = 1;
+      if (typeof pool.electronicsUsed !== 'number') pool.electronicsUsed = 1;
+      if (typeof pool.powerUnitWear !== 'number') pool.powerUnitWear = Math.round(puPart?.wear || 0);
+      if (typeof pool.gearboxWear !== 'number') pool.gearboxWear = Math.round(chPart?.wear || 0);
+      if (typeof pool.electronicsWear !== 'number') pool.electronicsWear = 0;
+      if (typeof pool.gridPenalty !== 'number') pool.gridPenalty = 0;
+    });
+    if (!t.pitCrew || typeof t.pitCrew.skill !== 'number') {
+      t.pitCrew = createDefaultPitCrew(t);
+    }
   });
 
   const initDriverDefaults = (d) => {
@@ -1417,6 +1518,7 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     maxSeasons: 2026 + BASE_CAREER_YEARS - 1,
     careerDay: 1,
     currentDate: '2026-02-23', // Lunedì 23 Febbraio 2026
+    lastMonthlyBillingYm: '2026-02',
     isRaceWeekendActive: false,
     round: 1,
     userTeamId: selectedTeamId,
@@ -1463,7 +1565,7 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     mediaFeed: [],
     newsFeed: [
       `Stagione 2026 avviata con ${userTm.name} e sponsor ${sponsor.name} (+€${sponsor.upfront.toFixed(1)}M alla firma).`,
-      `Budget Cap FIA 2026: €${BUDGET_CAP_2026.toFixed(1)}M per sviluppo, danni e ricerca futura (stipendi piloti e team building fuori Cap).`
+      `Budget Cap FIA 2026: €${BUDGET_CAP_2026.toFixed(1)}M per sviluppo, danni e ricerca futura (stipendi piloti e costi operativi mensili fuori Cap).`
     ],
     weekend: initWeekendState(1, selectedTeamId, drivers)
   };
@@ -1473,6 +1575,9 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
 
   gameState = state;
   window.gameState = gameState;
+  if (typeof triggerAiPreSeasonDevelopment === 'function') {
+    triggerAiPreSeasonDevelopment();
+  }
   generatePaddockPressForRound(1);
   return gameState;
 }
