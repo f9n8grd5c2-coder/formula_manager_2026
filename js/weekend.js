@@ -1027,6 +1027,9 @@ function evaluatePostSessionDriverMoraleAndOvr(sessionType, entries, track) {
     if (rawDelta !== 0) {
       adjustDriverMood(drv.id, rawDelta, `${isQuali ? 'Qualifiche' : 'GP'} ${track?.name || ''}: ${reasonParts.join(', ')}`);
     }
+    if (isRace && typeof applyPostGpMoraleMeanReversion === 'function') {
+      applyPostGpMoraleMeanReversion(drv, myPos, !!entry.retired);
+    }
 
     // Aggiorna formStreak (ultimi 5 risultati rispetto alle aspettative)
     drv.formStreak = Array.isArray(drv.formStreak) ? drv.formStreak : [];
@@ -1117,15 +1120,15 @@ function computeQualiHotLapResult(p, track, isWet, qObj = null) {
   const weatherMismatchPen = (isWet && comp.wet === 0) ? 9.5 : ((!isWet && comp.wet > 0) ? 5.5 : 0);
 
   const riskCfg = {
-    safe: { paceGain: 0.25, errorChance: 0.008 },
-    balanced: { paceGain: 0.0, errorChance: 0.025 },
-    push: { paceGain: -0.34, errorChance: 0.056 }
+    safe: { paceGain: 0.25, errorChance: 0.006 },
+    balanced: { paceGain: 0.0, errorChance: 0.018 },
+    push: { paceGain: -0.34, errorChance: 0.039 }
   }[p.risk || 'balanced'];
 
   const moodMeta = getMoodMeta(typeof getDriverMorale === 'function' ? getDriverMorale(drv) : (drv?.mood ?? 65));
-  const traitMod = drv?.trait === 'attacker' ? -0.012 : (drv?.trait === 'hothead' ? 0.022 : 0);
+  const traitMod = (drv?.trait === 'attacker' ? -0.012 : (drv?.trait === 'hothead' ? 0.022 : 0)) * 0.70;
   const consFactor = Math.max(0.42, 1.0 - Math.max(0, (drv?.cons ?? 82) - 82) * 0.032);
-  const totalErrorProb = Math.max(0.005, (riskCfg.errorChance * consFactor + traitMod + lowGripErrorBonus * (isWet ? 0.90 : 0.40)) * (1 + (moodMeta.errorRiskAdd || 0)));
+  const totalErrorProb = Math.max(0.0035, (riskCfg.errorChance * consFactor + traitMod + lowGripErrorBonus * (isWet ? 0.63 : 0.28)) * (1 + (moodMeta.errorRiskAdd || 0)));
   const errorRoll = Math.random();
   let errorPenalty = 0;
   let errorMsg = '';
@@ -2608,11 +2611,11 @@ function tickLiveRace(dtSec) {
       }
       const mechLapProb = mechRaceProb / Math.max(20, totalLaps);
 
-      // b) ERRORE PILOTA / INCIDENTE (media 1-2 incidenti/GP; piu frequenti con pioggia, morale < 35%, OVR < 82)
+      // b) ERRORE PILOTA / INCIDENTE (-30% base: ~1.4 incidenti/GP + ~0.56 guasti = ~2.0 ritiri/GP sull'asciutto)
       const drvOvr = drvObj?.ovr ?? 82;
       const drvSkill = (drvOvr * 0.5) + ((drvObj?.cons ?? 82) * 0.5);
       const lowOvrAdd = drvOvr < 82 ? (82 - drvOvr) * 0.0065 : 0;
-      const baseCrashRace = Math.max(0.022, 0.028 + Math.max(0, 92 - drvSkill) * 0.0042 + lowOvrAdd);
+      const baseCrashRace = Math.max(0.015, (0.028 + Math.max(0, 92 - drvSkill) * 0.0042 + lowOvrAdd) * 0.70);
       const moraleMult = moraleVal < 35
         ? (1.75 + (35 - moraleVal) * 0.030)
         : (moraleVal < 50 ? 1.22 : (moraleVal >= 75 ? 0.86 : 1.0));
@@ -2623,8 +2626,9 @@ function tickLiveRace(dtSec) {
       const duelMult = inDuel ? 1.50 : 1.0;
       const pushCrashMult = car.pushMode === 'push' ? 1.25 : (car.pushMode === 'conserve' ? 0.78 : 1.0);
       const hotheadMult = drvObj?.trait === 'hothead' ? 1.22 : (drvObj?.trait === 'tactician' ? 0.88 : 1.0);
-      const incidentRaceProb = Math.min(0.36, baseCrashRace * moraleMult * trackTightMult * wetMult * duelMult * pushCrashMult * hotheadMult);
-      const incidentLapProb = incidentRaceProb / Math.max(20, totalLaps);
+      const incidentRaceProb = Math.min(0.28, baseCrashRace * moraleMult * trackTightMult * wetMult * duelMult * pushCrashMult * hotheadMult);
+      const incidentRefLaps = race.isSprint ? Math.max(40, track.laps || 56) : Math.max(20, totalLaps);
+      const incidentLapProb = incidentRaceProb / incidentRefLaps;
 
       const relFailed = car.lap > 2 && Math.random() < mechLapProb;
       const drvCrashRoll = !relFailed && !race.safetyCar && !race.vsc && car.lap > 1 && Math.random() < incidentLapProb;
@@ -3126,7 +3130,9 @@ function finalizeRaceResults() {
     return a.pos - b.pos;
   });
 
-  let gpIncome = Number(sponsor.perRace.toFixed(1));
+  const userCommLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(userTeam, 'hqCommercial') : 5;
+  const userHqGpIncome = Number((Math.max(0, userCommLv - 1) * 0.20).toFixed(1));
+  let gpIncome = Number((sponsor.perRace + userHqGpIncome).toFixed(1));
   const classification = ordered.map((c, idx) => {
     const pos = c.retired ? 'RIT' : (c.dsqCompoundRule ? 'SQ' : idx + 1);
     const pts = (!c.retired && !c.dsqCompoundRule && typeof pos === 'number' && pointsTable[pos - 1]) ? pointsTable[pos - 1] : 0;
@@ -3138,7 +3144,10 @@ function finalizeRaceResults() {
       if (pos === 1) drv.wins = (drv.wins || 0) + 1;
       if (typeof pos === 'number' && pos <= 3) drv.podiums = (drv.podiums || 0) + 1;
       const baseFat = c.retired ? 8 : 16;
-      const finalFat = (drv.staminaShield || 0) > 0 ? Math.round(baseFat * 0.6) : baseFat;
+      const medLv = tm && typeof getTeamHqLevel === 'function' ? getTeamHqLevel(tm, 'medical') : 5;
+      const medMult = Math.max(0.80, 1 - Math.max(0, medLv - 5) * 0.04);
+      const shieldedFat = (drv.staminaShield || 0) > 0 ? baseFat * 0.6 : baseFat;
+      const finalFat = Math.max(3, Math.round(shieldedFat * medMult));
       if ((drv.staminaShield || 0) > 0) drv.staminaShield = 0;
       drv.fatigue = Math.min(100, (drv.fatigue ?? 15) + finalFat);
     }
@@ -3153,7 +3162,9 @@ function finalizeRaceResults() {
       if (pos <= 3) gpIncome = Number((gpIncome + sponsor.podiumBonus).toFixed(1));
       if (pos === 1) gpIncome = Number((gpIncome + sponsor.winBonus).toFixed(1));
     } else if (!c.isUser && tm) {
-      const aiBonus = 0.7 + pts * 0.14 + (typeof pos === 'number' && pos <= 3 ? 0.8 : 0);
+      const aiCommLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(tm, 'hqCommercial') : 5;
+      const aiHqBonus = Math.max(0, aiCommLv - 1) * 0.10;
+      const aiBonus = 0.7 + aiHqBonus + pts * 0.14 + (typeof pos === 'number' && pos <= 3 ? 0.8 : 0);
       tm.budget = Number((tm.budget + aiBonus).toFixed(1));
     }
 
@@ -3245,7 +3256,15 @@ function continueAfterRaceSummary() {
   gameState.isRaceWeekendActive = false;
 
   if (gameState.round < CALENDAR_2026.length) {
+    const prevPeriod = typeof getCurrentAtrPeriod === 'function' ? getCurrentAtrPeriod(gameState.round) : 1;
     gameState.round += 1;
+    const nextPeriod = typeof getCurrentAtrPeriod === 'function' ? getCurrentAtrPeriod(gameState.round) : 1;
+    if (nextPeriod !== prevPeriod && typeof ensureTeamAtrForCurrentPeriod === 'function') {
+      const orderedAtr = typeof getTeamsOrderedForAtrRank === 'function' ? getTeamsOrderedForAtrRank(gameState.teams) : gameState.teams;
+      gameState.teams.forEach(t => ensureTeamAtrForCurrentPeriod(t, true, orderedAtr));
+      const uAtr = getUserTeam()?.atr;
+      pushMediaQuote('Regolamento ATR', `Periodo 2 ATR aperto (scala inversa Costruttori): ${getUserTeam()?.name} riceve ${uAtr?.hoursMax || 180}h di Galleria del Vento.`);
+    }
     gameState.weekend = initWeekendState(gameState.round, gameState.userTeamId, gameState.drivers);
     generatePaddockPressForRound(gameState.round);
     gameState.activeTab = 'hub';

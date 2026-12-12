@@ -389,6 +389,10 @@ const TYRE_COMPOUNDS = {
   W: { id: 'W', name: 'Wet', short: 'W', color: '#007aff', text: '#ffffff', paceBonus: 3.30, degRate: 1.75, wet: 2 }
 };
 
+const MAX_SEASON_RND_PACKAGES = 7;
+const ATR_BASE_HOURS_BY_RANK = [135, 145, 155, 165, 175, 185, 195, 205, 215, 225, 235];
+const ATR_EXTRA_SESSION_HOURS = 24;
+
 const RND_TIERS = {
   minor: {
     id: 'minor',
@@ -398,8 +402,10 @@ const RND_TIERS = {
     days: 18,
     gain: 0.6,
     corrRisk: 0.10,
+    atrHours: 20,
+    minFactoryLevel: 1,
     maxPerSeason: null,
-    desc: 'Ala/Freni (€1.8M · 18 gg · Rischio corr. 10%)'
+    desc: 'Ala/Freni (€1.8M · 18 gg · 20h ATR · Rischio corr. 10%)'
   },
   standard: {
     id: 'standard',
@@ -409,8 +415,10 @@ const RND_TIERS = {
     days: 35,
     gain: 1.8,
     corrRisk: 0.18,
+    atrHours: 38,
+    minFactoryLevel: 2,
     maxPerSeason: null,
-    desc: 'Fondo/Pance (€5.5M · 35 gg · Rischio corr. 18%)'
+    desc: 'Fondo/Pance (€5.5M · 35 gg · 38h ATR · Rischio corr. 18%)'
   },
   major: {
     id: 'major',
@@ -420,9 +428,91 @@ const RND_TIERS = {
     days: 55,
     gain: 3.5,
     corrRisk: 0.25,
+    atrHours: 62,
+    minFactoryLevel: 5,
     maxPerSeason: 2,
-    desc: 'Telaio/Sospensioni (€11.5M · 55 gg · Rischio corr. 25% · Max 2/stag.)'
+    desc: 'Telaio/Sospensioni (€11.5M · 55 gg · 62h ATR · Fabbrica Lv.5+ · Max 2/stag.)'
   }
+};
+
+const HQ_BASE_COSTS = [4.8, 6.8, 9.5, 13.0, 17.5, 22.5, 28.0, 34.5, 42.0];
+const HQ_BASE_DAYS = [14, 21, 28, 36, 45, 55, 66, 78, 92];
+
+const HQ_FACILITIES = {
+  factory: {
+    key: 'factory',
+    label: 'Fabbrica & Produzione',
+    shortLabel: 'Fabbrica',
+    icon: '🏭',
+    maxLevel: 10,
+    costMult: 1.15,
+    daysMult: 1.10,
+    desc: 'Determina gli slot R&D contemporanei (2 slot da Lv.4), sblocca Aggiornamenti Maggiori (Lv.5) e velocizza la produzione fino a -15%.'
+  },
+  windTunnel: {
+    key: 'windTunnel',
+    label: 'Galleria del Vento & CFD',
+    shortLabel: 'Galleria Vento',
+    icon: '💨',
+    maxLevel: 10,
+    costMult: 1.20,
+    daysMult: 1.15,
+    desc: 'Riduce il rischio di anomalia correlazione pista-galleria e garantisce ore di calibrazione CFD/ATR extra a semestre.'
+  },
+  simulator: {
+    key: 'simulator',
+    label: 'Simulatore & Telemetria',
+    shortLabel: 'Simulatore',
+    icon: '🎮',
+    maxLevel: 10,
+    costMult: 1.00,
+    daysMult: 1.00,
+    desc: 'Migliora confidenza base in FP1 (46%-62%), accelera l\'XP al simulatore e potenzia la Ricerca Stagione Futura.'
+  },
+  medical: {
+    key: 'medical',
+    label: 'Centro Medico & Infermeria',
+    shortLabel: 'Centro Medico',
+    icon: '🏥',
+    maxLevel: 10,
+    costMult: 0.85,
+    daysMult: 0.85,
+    desc: 'Accelera il recupero giornaliero della fatica di piloti e meccanici pit crew e riduce lo stress fisico nei GP.'
+  },
+  scouting: {
+    key: 'scouting',
+    label: 'Accademia & Scouting Piloti',
+    shortLabel: 'Scouting & Academy',
+    icon: '🏋️',
+    maxLevel: 10,
+    costMult: 0.85,
+    daysMult: 0.90,
+    desc: 'Potenzia la crescita XP dei piloti giovani, riduce i bonus firma sul mercato (fino a -18%) e aumenta l\'appeal nelle trattative.'
+  },
+  hqCommercial: {
+    key: 'hqCommercial',
+    label: 'Sede Centrale & Hospitality',
+    shortLabel: 'Sede & Hospitality',
+    icon: '🏛️',
+    maxLevel: 10,
+    costMult: 1.05,
+    daysMult: 1.00,
+    desc: 'Genera ricavi commerciali extra per ogni GP (fuori Cap) e accresce il prestigio della scuderia sul mercato piloti.'
+  }
+};
+
+const INITIAL_TEAM_HQ = {
+  redbull:  { factory: 8, windTunnel: 8, simulator: 8, medical: 7, scouting: 7, hqCommercial: 8 },
+  mclaren:  { factory: 8, windTunnel: 8, simulator: 8, medical: 7, scouting: 7, hqCommercial: 7 },
+  ferrari:  { factory: 8, windTunnel: 7, simulator: 8, medical: 8, scouting: 7, hqCommercial: 9 },
+  mercedes: { factory: 8, windTunnel: 8, simulator: 8, medical: 7, scouting: 8, hqCommercial: 8 },
+  aston:    { factory: 7, windTunnel: 7, simulator: 6, medical: 6, scouting: 5, hqCommercial: 6 },
+  audi:     { factory: 5, windTunnel: 5, simulator: 5, medical: 5, scouting: 4, hqCommercial: 5 },
+  williams: { factory: 4, windTunnel: 5, simulator: 4, medical: 5, scouting: 5, hqCommercial: 5 },
+  alpine:   { factory: 5, windTunnel: 5, simulator: 4, medical: 5, scouting: 5, hqCommercial: 4 },
+  vcarb:    { factory: 4, windTunnel: 4, simulator: 4, medical: 4, scouting: 6, hqCommercial: 3 },
+  cadillac: { factory: 3, windTunnel: 3, simulator: 3, medical: 4, scouting: 3, hqCommercial: 4 },
+  haas:     { factory: 3, windTunnel: 4, simulator: 3, medical: 4, scouting: 3, hqCommercial: 3 }
 };
 
 const NEXT_SEASON_RND_OPTIONS = [

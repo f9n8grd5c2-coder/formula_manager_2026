@@ -108,19 +108,48 @@ function advanceSingleDay(silent = false) {
   });
   gameState.pendingUpgrades = remainingUpgrades;
 
-  // Sviluppo R&D e mercato IA giornaliero
+  // Controllo completamento cantiere Sede HQ giocatore
+  const userTm = getTeam(gameState.userTeamId);
+  if (userTm?.pendingHqUpgrade) {
+    userTm.pendingHqUpgrade.daysLeft = (userTm.pendingHqUpgrade.daysLeft ?? 1) - 1;
+    if (userTm.pendingHqUpgrade.daysLeft <= 0) {
+      const hqJob = userTm.pendingHqUpgrade;
+      userTm.hq = userTm.hq || createDefaultTeamHq(userTm);
+      userTm.hq[hqJob.facilityKey] = Math.min(10, Number(hqJob.targetLevel || (getTeamHqLevel(userTm, hqJob.facilityKey) + 1)));
+      userTm.pendingHqUpgrade = null;
+      if (hqJob.facilityKey === 'windTunnel') {
+        const atrObj = ensureTeamAtrForCurrentPeriod(userTm);
+        atrObj.hoursMax = (atrObj.hoursMax || 180) + 4;
+        atrObj.hoursLeft = (atrObj.hoursLeft || 0) + 4;
+      }
+      if (gameState.activeTab !== 'rnd') {
+        gameState.unreadHqCount = (gameState.unreadHqCount || 0) + 1;
+      }
+      const hqMsg = `🏢 SEDE HQ POTENZIATA: ${hqJob.icon || ''} ${hqJob.label} raggiunge il Livello ${userTm.hq[hqJob.facilityKey]}/10!`;
+      gameState.newsFeed.unshift(hqMsg);
+      pushMediaQuote('Infrastrutture HQ', `${userTm.name} inaugura il Livello ${userTm.hq[hqJob.facilityKey]}/10 per ${hqJob.label}!`);
+      if (!silent) showToast(`🏢 ${hqJob.label} completato: Livello ${userTm.hq[hqJob.facilityKey]}/10!`, 'success');
+    }
+  }
+
+  // Sviluppo R&D, cantieri HQ e mercato IA giornaliero
   processAiDailyUpdates();
 
-  // Recupero fatica giornaliero per piloti e squadre pit crew
+  // Recupero fatica giornaliero per piloti e squadre pit crew (scalato su Centro Medico HQ)
   (gameState.teams || []).forEach(tm => {
+    const medLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(tm, 'medical') : 5;
+    const crewRec = 1 + Math.round(medLv * 0.5);
     if (tm.pitCrew) {
-      tm.pitCrew.fatigue = Math.max(0, Math.min(100, (tm.pitCrew.fatigue ?? 10) - 3));
+      tm.pitCrew.fatigue = Math.max(0, Math.min(100, (tm.pitCrew.fatigue ?? 10) - crewRec));
     }
   });
 
   const curCareerDay = gameState.careerDay || 1;
   const updateDriverDaily = (d) => {
-    d.fatigue = Math.max(0, Math.min(100, (d.fatigue ?? 15) - 4));
+    const drvTm = d.teamId ? getTeam(d.teamId) : null;
+    const medLv = drvTm && typeof getTeamHqLevel === 'function' ? getTeamHqLevel(drvTm, 'medical') : 5;
+    const drvRec = 1 + Math.round(medLv * 0.6);
+    d.fatigue = Math.max(0, Math.min(100, (d.fatigue ?? 15) - drvRec));
     if ((d.trainingBoost || 0) > 0) d.trainingBoost = Math.max(0, d.trainingBoost - 1);
     if (d.weeklyFocus && (curCareerDay - (d.weeklyFocusDay || 0)) >= 7) {
       d.weeklyFocus = null;
@@ -272,11 +301,20 @@ function hasUsedDailyActivity() {
 
 function getWindTunnelAtrState() {
   const curPeriod = (gameState?.round || 1) <= Math.ceil(CALENDAR_2026.length / 2) ? 1 : 2;
-  if (!gameState) return { period: curPeriod, used: 0, limit: 3 };
+  if (!gameState) return { period: curPeriod, used: 0, limit: 3, hoursLeft: 180, hoursMax: 180 };
   if (!gameState.windTunnelAtr || gameState.windTunnelAtr.period !== curPeriod) {
     gameState.windTunnelAtr = { period: curPeriod, used: 0, limit: 3 };
   }
-  return gameState.windTunnelAtr;
+  const userTm = getUserTeam();
+  const teamAtr = userTm && typeof ensureTeamAtrForCurrentPeriod === 'function'
+    ? ensureTeamAtrForCurrentPeriod(userTm)
+    : { period: curPeriod, hoursLeft: 180, hoursMax: 180 };
+  return {
+    ...gameState.windTunnelAtr,
+    hoursLeft: Math.round(teamAtr.hoursLeft ?? 0),
+    hoursMax: Math.round(teamAtr.hoursMax ?? 180),
+    rankAtReset: teamAtr.rankAtReset || userTm?.objective || 6
+  };
 }
 
 function setTrainingTargetDriver(driverId) {
@@ -408,7 +446,12 @@ function getDriverTrainingXpGain(driver) {
   const moraleVal = getDriverMorale(driver);
   const moodBonus = moraleVal >= 75 ? 2 : (moraleVal < 45 ? -2 : 0);
   const fatiguePen = (driver.fatigue ?? 15) >= 70 ? -3 : 0;
-  return Math.max(3, base + moodBonus + fatiguePen);
+  const tm = driver.teamId ? getTeam(driver.teamId) : null;
+  const simLv = tm && typeof getTeamHqLevel === 'function' ? getTeamHqLevel(tm, 'simulator') : 5;
+  const scoutLv = tm && typeof getTeamHqLevel === 'function' ? getTeamHqLevel(tm, 'scouting') : 5;
+  const simBonus = Math.round((simLv - 5) * 0.6);
+  const academyBonus = age <= 24 ? Math.round((scoutLv - 5) * 0.7) : 0;
+  return Math.max(3, base + moodBonus + fatiguePen + simBonus + academyBonus);
 }
 
 function awardDriverTrainingXp(driver, focus, xpGain) {
@@ -498,8 +541,15 @@ function runDriverTraining(driverId, focus) {
   renderApp();
 }
 
+function getUserSimulatorConfidenceBase() {
+  const tm = getUserTeam();
+  const simLv = tm && typeof getTeamHqLevel === 'function' ? getTeamHqLevel(tm, 'simulator') : 5;
+  return Math.max(46, Math.min(64, 46 + (simLv - 1) * 2));
+}
+
 function applyCircuitSimPrepToFp(weekend, track) {
   if (!weekend || weekend.phase !== 'fp' || !weekend.fp || weekend.fp.session !== 1) return false;
+  const simConf = getUserSimulatorConfidenceBase();
   let applied = false;
   ['d1', 'd2'].forEach(slotKey => {
     const setup = weekend.fp[slotKey];
@@ -509,7 +559,7 @@ function applyCircuitSimPrepToFp(weekend, track) {
       if (setup[k] < target[k]) setup[k] += 1;
       else if (setup[k] > target[k]) setup[k] -= 1;
     });
-    setup.confidence = Math.max(setup.confidence || 35, 54);
+    setup.confidence = Math.max(setup.confidence || 35, simConf);
     setup.simPrepped = true;
     const diffs = [
       { k: 'wing', label: 'ala', d: setup.wing - target.wing },
@@ -521,7 +571,7 @@ function applyCircuitSimPrepToFp(weekend, track) {
     const topHint = diffs[0]
       ? `Primo riscontro telemetria: affinare ${diffs[0].label} (${diffs[0].d > 0 ? 'ridurre' : 'aumentare'}).`
       : 'Assetto base già centrato sui valori ottimali!';
-    setup.feedback = `Simulatore ${track?.name || 'GP'}: base pre-caricata (54%). ${topHint}`;
+    setup.feedback = `Simulatore ${track?.name || 'GP'}: base pre-caricata (${simConf}%). ${topHint}`;
     applied = true;
   });
   return applied;
@@ -552,12 +602,13 @@ function runExtraActivity(kind) {
     if (!chargeTeamExpense(cost, true, `Simulatore Circuito ${track.name}`)) return;
     gameState.simPrepRound = gameState.round;
     applyCircuitSimPrepToFp(w, track);
+    const simConf = getUserSimulatorConfidenceBase();
     uDrivers.forEach(d => {
       d.fatigue = Math.min(100, (d.fatigue ?? 15) + 9);
       adjustDriverMood(d.id, 3, `Correlazione simulatore per ${track.name}`);
     });
-    pushMediaQuote('Attivita Extra', `Simulatore calibrato per ${track.name}: FP1 partirà con assetto affinato e confidenza al 54% (-€${cost}M nel Cap).`);
-    showToast(`Simulatore ${track.name} completato: FP1 partirà al 54% di confidenza!`, 'success');
+    pushMediaQuote('Attivita Extra', `Simulatore calibrato per ${track.name}: FP1 partirà con assetto affinato e confidenza al ${simConf}% (-€${cost}M nel Cap).`);
+    showToast(`Simulatore ${track.name} completato: FP1 partirà al ${simConf}% di confidenza!`, 'success');
   } else if (kind === 'media_sponsor') {
     if (gameState.lastMediaDayRound === gameState.round) {
       showToast(`Media Day già svolto in vista del GP ${track.name} (max 1 per evento)!`, 'info');
@@ -592,22 +643,31 @@ function runExtraActivity(kind) {
     showToast('Team building riuscito (-€2.0M fuori Cap)!', 'success');
   } else if (kind === 'wind_tunnel') {
     const atr = getWindTunnelAtrState();
+    const teamAtr = ensureTeamAtrForCurrentPeriod(team);
+    const hrsCost = typeof ATR_EXTRA_SESSION_HOURS !== 'undefined' ? ATR_EXTRA_SESSION_HOURS : 24;
     if (atr.used >= atr.limit) {
-      showToast(`Quota ATR FIA esaurita per questo semestre (${atr.used}/${atr.limit}): si rinnova a metà stagione.`, 'info');
+      showToast(`Sessioni extra in Galleria esaurite per questo semestre (${atr.used}/${atr.limit}).`, 'info');
+      return;
+    }
+    if ((teamAtr.hoursLeft || 0) < hrsCost) {
+      showToast(`Ore Galleria del Vento ATR insufficienti (servono ${hrsCost}h, restano ${Math.round(teamAtr.hoursLeft || 0)}h)!`, 'danger');
       return;
     }
     const cost = 3.5;
-    if (!chargeTeamExpense(cost, true, `Galleria del Vento ATR (${atr.used + 1}/${atr.limit})`)) return;
+    if (!chargeTeamExpense(cost, true, `Galleria del Vento ATR (${atr.used + 1}/${atr.limit} · -${hrsCost}h)`)) return;
     atr.used += 1;
-    team.aero = Number(Math.min(99, team.aero + 0.6).toFixed(1));
+    teamAtr.hoursLeft = Math.max(0, Math.round((teamAtr.hoursLeft || 0) - hrsCost));
+    const wtLv = getTeamHqLevel(team, 'windTunnel');
+    const aeroGain = Number((0.45 + (wtLv >= 7 ? 0.15 : (wtLv <= 3 ? -0.10 : 0))).toFixed(2));
+    team.aero = Number(Math.min(99, team.aero + aeroGain).toFixed(1));
     if (gameState.garageParts?.[team.id]) {
       gameState.garageParts[team.id].filter(p => p.slot === 'steer' || p.slot === 'chassis').forEach(p => {
-        p.perf += 26;
+        p.perf += Math.round(aeroGain * 40);
       });
       syncTeamStatsFromGarage(team.id);
     }
-    pushMediaQuote('Reparto Tecnico', `${team.name} in galleria del vento (ATR ${atr.used}/${atr.limit}): -€${cost}M nel Cap, +0.6 Aerodinamica.`);
-    showToast(`Galleria del vento ATR (${atr.used}/${atr.limit}) completata: +0.6 Aero!`, 'success');
+    pushMediaQuote('Reparto Tecnico', `${team.name} in galleria del vento (-${hrsCost}h ATR, restano ${teamAtr.hoursLeft}h): -€${cost}M nel Cap, +${aeroGain} Aerodinamica.`);
+    showToast(`Galleria del vento ATR (-${hrsCost}h, restano ${teamAtr.hoursLeft}h): +${aeroGain} Aero!`, 'success');
   } else if (kind === 'filming_day') {
     const used = gameState.filmingDaysUsed || 0;
     if (used >= 3) {
@@ -775,6 +835,84 @@ function applyRoleAssignments(leadId, leadRole, suppId, suppRole) {
 function setRndSection(sec) {
   if (!gameState) return;
   gameState.rndSection = sec;
+  saveGame();
+  renderApp();
+}
+
+function setHqInspectTeam(teamId) {
+  if (!gameState || !teamId) return;
+  gameState.hqInspectTeamId = teamId;
+  saveGame();
+  renderApp();
+}
+
+function getHqUpgradeQuote(team, facilityKey) {
+  const meta = typeof HQ_FACILITIES !== 'undefined' ? HQ_FACILITIES[facilityKey] : null;
+  if (!team || !meta) return null;
+  const curLevel = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(team, facilityKey) : 5;
+  const maxLevel = meta.maxLevel || 10;
+  if (curLevel >= maxLevel) {
+    return { maxed: true, facilityKey, label: meta.label, icon: meta.icon, currentLevel: curLevel, maxLevel };
+  }
+  const costs = typeof HQ_BASE_COSTS !== 'undefined' ? HQ_BASE_COSTS : [4.8, 6.8, 9.5, 13.0, 17.5, 22.5, 28.0, 34.5, 42.0];
+  const daysArr = typeof HQ_BASE_DAYS !== 'undefined' ? HQ_BASE_DAYS : [14, 21, 28, 36, 45, 55, 66, 78, 92];
+  const idx = Math.max(0, Math.min(costs.length - 1, curLevel - 1));
+  const cost = Number((costs[idx] * (meta.costMult || 1)).toFixed(1));
+  const days = Math.max(10, Math.round(daysArr[idx] * (meta.daysMult || 1)));
+  return {
+    maxed: false,
+    facilityKey,
+    label: meta.label,
+    shortLabel: meta.shortLabel || meta.label,
+    icon: meta.icon,
+    currentLevel: curLevel,
+    targetLevel: curLevel + 1,
+    maxLevel,
+    cost,
+    days
+  };
+}
+
+function requestHqUpgrade(facilityKey) {
+  ensureMarketAndAiDefaults();
+  const team = getUserTeam();
+  if (!team) return;
+  if (team.pendingHqUpgrade) {
+    showToast(`Cantiere già occupato: ${team.pendingHqUpgrade.label} (${team.pendingHqUpgrade.daysLeft} gg al termine).`, 'danger');
+    return;
+  }
+  const quote = getHqUpgradeQuote(team, facilityKey);
+  if (!quote) return;
+  if (quote.maxed) {
+    showToast(`${quote.label} ha già raggiunto il livello massimo (Lv.10)!`, 'info');
+    return;
+  }
+  if (!chargeTeamExpense(quote.cost, false, `Espansione Sede HQ: ${quote.label} Lv.${quote.targetLevel}`)) return;
+
+  team.pendingHqUpgrade = {
+    facilityKey,
+    label: quote.label,
+    icon: quote.icon,
+    targetLevel: quote.targetLevel,
+    cost: quote.cost,
+    daysLeft: quote.days,
+    totalDays: quote.days
+  };
+  pushMediaQuote('Infrastrutture HQ', `${team.name} avvia i lavori per ${quote.label} Lv.${quote.targetLevel}/10 (€${quote.cost.toFixed(1)}M CapEx · ${quote.days} giorni).`);
+  showToast(`🏗️ Avviato potenziamento ${quote.shortLabel} a Lv.${quote.targetLevel} (${quote.days} gg)!`, 'success');
+  saveGame();
+  renderApp();
+}
+
+function cancelPendingHqUpgrade() {
+  ensureMarketAndAiDefaults();
+  const team = getUserTeam();
+  if (!team || !team.pendingHqUpgrade) return;
+  const removed = team.pendingHqUpgrade;
+  team.pendingHqUpgrade = null;
+  const refund = Number(((removed.cost || 5.0) * 0.8).toFixed(1));
+  refundTeamExpense(refund, false, `Annullato cantiere ${removed.label}`);
+  showToast(`Cantiere ${removed.label} annullato: rimborsati €${refund.toFixed(1)}M.`, 'info');
   saveGame();
   renderApp();
 }
@@ -977,44 +1115,81 @@ function investNextSeasonResearch(amount) {
   renderApp();
 }
 
+function getTeamFactoryModifiedDays(team, rawDays) {
+  const factoryLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(team, 'factory') : 5;
+  const mult = factoryLv >= 5
+    ? Math.max(0.85, 1 - (factoryLv - 5) * 0.03)
+    : (1 + (5 - factoryLv) * 0.06);
+  return Math.max(8, Math.round(Number(rawDays || 18) * mult));
+}
+
+function getTeamWindTunnelModifiedCorrRisk(team, baseRisk) {
+  const wtLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(team, 'windTunnel') : 5;
+  const delta = (6 - wtLv) * 0.015;
+  return Number(Math.max(0.03, Math.min(0.35, Number(baseRisk ?? 0.10) + delta)).toFixed(3));
+}
+
 function getRndTargetQuote(tierKey, targetCar = 'both', area = 'aero') {
   const tier = RND_TIERS[tierKey] || RND_TIERS.minor;
   const tm = getUserTeam();
   const normalizedTarget = (targetCar === 1 || targetCar === '1') ? 1 : ((targetCar === 2 || targetCar === '2') ? 2 : 'both');
   const curStat = getAreaStatForTeamTarget(tm, area, normalizedTarget);
   const { gain: effGain, mult } = computeEffectiveUpgradeGain(curStat, tier.gain);
+  const baseAtr = Number(tier.atrHours || 20);
+  const corrRisk = getTeamWindTunnelModifiedCorrRisk(tm, tier.corrRisk ?? 0.10);
   if (normalizedTarget === 1 || normalizedTarget === 2) {
     return {
       targetCar: normalizedTarget,
       cost: Number((tier.cost * 0.65).toFixed(1)),
-      days: Math.max(8, tier.days - 3),
+      days: getTeamFactoryModifiedDays(tm, Math.max(8, tier.days - 3)),
+      atrHours: Math.max(10, Math.round(baseAtr * 0.70)),
       baseGain: tier.gain,
       gain: effGain,
       diminishMult: mult,
-      corrRisk: tier.corrRisk ?? 0.10
+      corrRisk
     };
   }
   return {
     targetCar: 'both',
     cost: tier.cost,
-    days: tier.days,
+    days: getTeamFactoryModifiedDays(tm, tier.days),
+    atrHours: baseAtr,
     baseGain: tier.gain,
     gain: effGain,
     diminishMult: mult,
-    corrRisk: tier.corrRisk ?? 0.10
+    corrRisk
   };
 }
 
 function requestUpgradeConfirm(area, tierKey, targetCar = 'both') {
+  ensureMarketAndAiDefaults();
   const tier = RND_TIERS[tierKey];
   const tm = getUserTeam();
   if (!tier || !tm) return;
 
   const activeProjects = gameState.pendingUpgrades || [];
-  if (activeProjects.length >= 2) {
-    showToast('Fabbrica al completo: massimo 2 progetti di sviluppo attivi contemporaneamente!', 'danger');
+  const maxSlots = typeof getTeamMaxRndSlots === 'function' ? getTeamMaxRndSlots(tm) : 2;
+  if (activeProjects.length >= maxSlots) {
+    const slotMsg = maxSlots < 2
+      ? `Fabbrica Lv.${getTeamHqLevel(tm, 'factory')}: solo 1 slot R&D attivo! Potenzia la Fabbrica a Lv.4 per sbloccare 2 slot.`
+      : 'Fabbrica al completo: massimo 2 progetti di sviluppo attivi contemporaneamente!';
+    showToast(slotMsg, 'danger');
     return;
   }
+
+  const minFactory = tier.minFactoryLevel || 1;
+  const factoryLv = getTeamHqLevel(tm, 'factory');
+  if (factoryLv < minFactory) {
+    showToast(`Richiede Fabbrica HQ Lv.${minFactory} (attuale Lv.${factoryLv}) per produrre ${tier.label}!`, 'danger');
+    return;
+  }
+
+  const pkgLimit = typeof getTeamSeasonalPackageLimit === 'function' ? getTeamSeasonalPackageLimit() : 7;
+  if ((tm.seasonPackagesUsed || 0) >= pkgLimit) {
+    showToast(`Tetto annuo pacchetti R&D raggiunto (${tm.seasonPackagesUsed}/${pkgLimit} a stagione)!`, 'danger');
+    return;
+  }
+
   if (tierKey === 'major') {
     if (activeProjects.some(u => u.tierKey === 'major')) {
       showToast('Puoi avere massimo 1 Aggiornamento Maggiore in lavorazione alla volta!', 'danger');
@@ -1028,6 +1203,12 @@ function requestUpgradeConfirm(area, tierKey, targetCar = 'both') {
 
   const labels = { aero: 'Aerodinamica', pu: 'Power Unit', chassis: 'Telaio' };
   const quote = getRndTargetQuote(tierKey, targetCar, area);
+  const atr = ensureTeamAtrForCurrentPeriod(tm);
+  if ((atr.hoursLeft || 0) < quote.atrHours) {
+    showToast(`Ore Galleria del Vento ATR insufficienti! Servono ${quote.atrHours}h, disponibili ${Math.round(atr.hoursLeft || 0)}h (Periodo ${atr.period}).`, 'danger');
+    return;
+  }
+
   gameState.pendingUpgradeConfirm = {
     area,
     areaLabel: labels[area] || area.toUpperCase(),
@@ -1037,6 +1218,7 @@ function requestUpgradeConfirm(area, tierKey, targetCar = 'both') {
     targetCar: quote.targetCar,
     cost: quote.cost,
     days: quote.days,
+    atrHours: quote.atrHours,
     baseGain: quote.baseGain,
     gain: quote.gain,
     diminishMult: quote.diminishMult,
@@ -1052,6 +1234,7 @@ function setPendingUpgradeTargetCar(targetCar) {
   pending.targetCar = quote.targetCar;
   pending.cost = quote.cost;
   pending.days = quote.days;
+  pending.atrHours = quote.atrHours;
   pending.baseGain = quote.baseGain;
   pending.gain = quote.gain;
   pending.diminishMult = quote.diminishMult;
@@ -1065,17 +1248,35 @@ function cancelUpgradeConfirm() {
 }
 
 function confirmAndBuyUpgrade() {
+  ensureMarketAndAiDefaults();
   const pending = gameState.pendingUpgradeConfirm;
   const tm = getUserTeam();
   if (!pending || !tm) return;
 
   gameState.pendingUpgrades = gameState.pendingUpgrades || [];
-  if (gameState.pendingUpgrades.length >= 2) {
-    showToast('Fabbrica al completo (max 2 progetti contemporanei).', 'danger');
+  const maxSlots = typeof getTeamMaxRndSlots === 'function' ? getTeamMaxRndSlots(tm) : 2;
+  if (gameState.pendingUpgrades.length >= maxSlots) {
+    showToast(`Fabbrica al completo (max ${maxSlots} progetti contemporanei).`, 'danger');
     gameState.pendingUpgradeConfirm = null;
     renderApp();
     return;
   }
+  const pkgLimit = typeof getTeamSeasonalPackageLimit === 'function' ? getTeamSeasonalPackageLimit() : 7;
+  if ((tm.seasonPackagesUsed || 0) >= pkgLimit) {
+    showToast(`Tetto annuo pacchetti R&D raggiunto (${pkgLimit}/${pkgLimit})!`, 'danger');
+    gameState.pendingUpgradeConfirm = null;
+    renderApp();
+    return;
+  }
+  const atr = ensureTeamAtrForCurrentPeriod(tm);
+  const reqAtr = Number(pending.atrHours || 20);
+  if ((atr.hoursLeft || 0) < reqAtr) {
+    showToast(`Ore Galleria del Vento ATR esaurite (${Math.round(atr.hoursLeft || 0)}h/${reqAtr}h richieste)!`, 'danger');
+    gameState.pendingUpgradeConfirm = null;
+    renderApp();
+    return;
+  }
+
   if (pending.tierKey === 'major') {
     if (gameState.pendingUpgrades.some(u => u.tierKey === 'major')) {
       showToast('Hai già 1 Aggiornamento Maggiore in corso!', 'danger');
@@ -1098,6 +1299,8 @@ function confirmAndBuyUpgrade() {
     renderApp();
     return;
   }
+  atr.hoursLeft = Math.max(0, Math.round((atr.hoursLeft || 0) - reqAtr));
+  tm.seasonPackagesUsed = (tm.seasonPackagesUsed || 0) + 1;
   if (pending.tierKey === 'major') {
     tm.majorUpgradesUsed = (tm.majorUpgradesUsed || 0) + 1;
   }
@@ -1113,12 +1316,13 @@ function confirmAndBuyUpgrade() {
     baseGain: pending.baseGain ?? pending.gain,
     gain: pending.gain,
     corrRisk: pending.corrRisk ?? 0.10,
+    atrHours: reqAtr,
     daysLeft: pending.days,
     totalDays: pending.days,
     cost: pending.cost
   });
   gameState.pendingUpgradeConfirm = null;
-  showToast(`Avviato ${pending.tierLabel} (${pending.areaLabel}) per ${targetLabel} (${pending.days} gg, -€${pending.cost.toFixed(1)}M)!`, 'success');
+  showToast(`Avviato ${pending.tierLabel} (${pending.areaLabel}) · -€${pending.cost.toFixed(1)}M · -${reqAtr}h ATR!`, 'success');
   saveGame();
   renderApp();
 }
@@ -1127,16 +1331,21 @@ function cancelPendingUpgradeWithRefund(upgId) {
   const idx = (gameState.pendingUpgrades || []).findIndex(u => u.id === upgId);
   if (idx === -1) return;
   const [removed] = gameState.pendingUpgrades.splice(idx, 1);
-  if (removed.tierKey === 'major') {
-    const tm = getUserTeam();
-    if (tm) tm.majorUpgradesUsed = Math.max(0, (tm.majorUpgradesUsed || 1) - 1);
+  const tm = getUserTeam();
+  if (tm) {
+    tm.seasonPackagesUsed = Math.max(0, (tm.seasonPackagesUsed || 1) - 1);
+    if (removed.tierKey === 'major') {
+      tm.majorUpgradesUsed = Math.max(0, (tm.majorUpgradesUsed || 1) - 1);
+    }
+    const atr = ensureTeamAtrForCurrentPeriod(tm);
+    atr.hoursLeft = Math.min(atr.hoursMax || 260, Math.round((atr.hoursLeft || 0) + (removed.atrHours || 0)));
   }
   const refundAmount = Number(((removed.cost || 1.8) * 0.8).toFixed(1));
   refundTeamExpense(refundAmount, true, `Annullato sviluppo ${removed.area.toUpperCase()}`);
   if (typeof recordTelemetryUpgradeRefund === 'function') {
     recordTelemetryUpgradeRefund(gameState.userTeamId, refundAmount);
   }
-  showToast(`Sviluppo annullato: rimborsati €${refundAmount.toFixed(1)}M (cassa e Cap).`, 'info');
+  showToast(`Sviluppo annullato: rimborsati €${refundAmount.toFixed(1)}M e ${removed.atrHours || 0}h ATR.`, 'info');
   saveGame();
   renderApp();
 }
@@ -1238,15 +1447,19 @@ function signPreAgreement(driverId, isFreeAgent = false) {
   }
 
   const originTeam = (!isFreeAgent && target.teamId) ? getTeam(target.teamId) : null;
+  const userScoutLv = getTeamHqLevel(userTeam, 'scouting');
+  const userCommLv = getTeamHqLevel(userTeam, 'hqCommercial');
+  const scoutDisc = Math.max(0.82, 1 - Math.max(0, userScoutLv - 3) * 0.025);
   const buyout = isExpiring ? 0 : Number((target.salary * 0.30).toFixed(1));
-  const deposit = Number(Math.max(0.5, target.salary * 0.35 + buyout).toFixed(1));
+  const deposit = Number(Math.max(0.5, (target.salary * 0.35 + buyout) * scoutDisc).toFixed(1));
 
   if (!chargeTeamExpense(deposit, false, `Caparra Pre-Accordo per ${target.name}`)) return;
 
   if (!isFreeAgent && originTeam) {
     const userCarAvg = (userTeam.aero + userTeam.pu + userTeam.chassis) / 3;
     const originCarAvg = (originTeam.aero + originTeam.pu + originTeam.chassis) / 3;
-    const appealDiff = (userCarAvg - originCarAvg) * 0.05 + (userTeam.prestige - originTeam.prestige) * 0.015;
+    const hqAppeal = (userScoutLv - getTeamHqLevel(originTeam, 'scouting')) * 0.015 + (userCommLv - getTeamHqLevel(originTeam, 'hqCommercial')) * 0.012;
+    const appealDiff = (userCarAvg - originCarAvg) * 0.05 + (userTeam.prestige - originTeam.prestige) * 0.015 + hqAppeal;
     const acceptProb = Math.max(0.25, Math.min(0.95, 0.65 + appealDiff + (isUnhappy ? 0.22 : 0)));
     if (Math.random() > acceptProb) {
       refundTeamExpense(Number((deposit * 0.8).toFixed(1)), false, `Pre-Accordo respinto da ${target.name}`);
@@ -1386,7 +1599,8 @@ function signFreeAgent(agentId, bypassWindow = false) {
   const agent = gameState.freeAgents[idx];
   const team = getUserTeam();
   const uDrivers = getUserDrivers();
-  const signingBonus = Number((agent.salary * 0.5).toFixed(1));
+  const scoutDisc = Math.max(0.82, 1 - Math.max(0, getTeamHqLevel(team, 'scouting') - 3) * 0.025);
+  const signingBonus = Number((agent.salary * 0.5 * scoutDisc).toFixed(1));
   if (!chargeTeamExpense(signingBonus, false, `Ingaggio pilota svincolato ${agent.name}`)) return;
 
   if (uDrivers.length >= 2) {
@@ -1479,14 +1693,18 @@ function attemptPoachDriver(driverId) {
   }
 
   const originTeam = getTeam(target.teamId);
+  const userScoutLv = getTeamHqLevel(userTeam, 'scouting');
+  const userCommLv = getTeamHqLevel(userTeam, 'hqCommercial');
+  const scoutDisc = Math.max(0.82, 1 - Math.max(0, userScoutLv - 3) * 0.025);
   const buyout = isExpiring ? 0 : Number((target.salary * 0.35).toFixed(1));
-  const signingBonus = Number((target.salary * 0.5 + buyout).toFixed(1));
+  const signingBonus = Number(((target.salary * 0.5 + buyout) * scoutDisc).toFixed(1));
 
   if (!chargeTeamExpense(signingBonus, false, `Offerta ingaggio per ${target.name} (${originTeam.short})`)) return;
 
   const userCarAvg = (userTeam.aero + userTeam.pu + userTeam.chassis) / 3;
   const originCarAvg = (originTeam.aero + originTeam.pu + originTeam.chassis) / 3;
-  const appealDiff = (userCarAvg - originCarAvg) * 0.05 + (userTeam.prestige - originTeam.prestige) * 0.015;
+  const hqAppeal = (userScoutLv - getTeamHqLevel(originTeam, 'scouting')) * 0.015 + (userCommLv - getTeamHqLevel(originTeam, 'hqCommercial')) * 0.012;
+  const appealDiff = (userCarAvg - originCarAvg) * 0.05 + (userTeam.prestige - originTeam.prestige) * 0.015 + hqAppeal;
   const acceptProb = Math.max(0.22, Math.min(0.95, 0.62 + appealDiff + (isUnhappy ? 0.22 : 0)));
 
   if (Math.random() > acceptProb) {
@@ -1580,9 +1798,10 @@ function triggerAiPreSeasonDevelopment() {
 
   aiTeamsSorted.forEach((tm, idx) => {
     const existing = (gameState.aiPendingUpgrades || []).filter(u => u.teamId === tm.id);
-    if (existing.length >= 2) return;
+    const maxSlots = typeof getTeamMaxRndSlots === 'function' ? getTeamMaxRndSlots(tm) : 2;
+    if (existing.length >= maxSlots) return;
 
-    const targetProjects = idx < 5 ? 2 : (idx < 8 ? 1 : 0);
+    const targetProjects = Math.min(maxSlots, idx < 5 ? 2 : (idx < 8 ? 1 : 0));
     if (targetProjects <= 0) return;
 
     const areasSorted = [
@@ -1594,22 +1813,29 @@ function triggerAiPreSeasonDevelopment() {
     for (let slotIdx = existing.length; slotIdx < targetProjects; slotIdx++) {
       const capRem = Number((capLimit - (tm.capSpent || 0)).toFixed(1));
       const spendableCash = Number((tm.budget - 20.0).toFixed(1));
-      const tier = (idx < 5 && slotIdx === 0 && spendableCash >= RND_TIERS.standard.cost && capRem >= RND_TIERS.standard.cost)
-        ? RND_TIERS.standard
-        : RND_TIERS.minor;
+      const atr = ensureTeamAtrForCurrentPeriod(tm);
+      const pkgLimit = getTeamSeasonalPackageLimit();
+      if ((tm.seasonPackagesUsed || 0) >= pkgLimit) break;
 
-      if (spendableCash < tier.cost || capRem < tier.cost) continue;
+      const factoryLv = getTeamHqLevel(tm, 'factory');
+      const wantsStandard = idx < 5 && slotIdx === 0 && factoryLv >= (RND_TIERS.standard.minFactoryLevel || 2) && spendableCash >= RND_TIERS.standard.cost && capRem >= RND_TIERS.standard.cost && (atr.hoursLeft || 0) >= RND_TIERS.standard.atrHours;
+      const tier = wantsStandard ? RND_TIERS.standard : RND_TIERS.minor;
+
+      if (spendableCash < tier.cost || capRem < tier.cost || (atr.hoursLeft || 0) < (tier.atrHours || 20)) continue;
 
       const chosenArea = areasSorted[slotIdx % areasSorted.length].k;
       const { gain: previewGain } = computeEffectiveUpgradeGain(tm[chosenArea], tier.gain);
-      // Simula lavori avviati già a Gennaio/inizio Febbraio per portare aggiornamenti nei primi GP
-      const staggeredDays = tier.id === 'standard'
+      const baseStaggered = tier.id === 'standard'
         ? (20 + Math.floor(Math.random() * 11))
         : (10 + Math.floor(Math.random() * 8));
+      const staggeredDays = getTeamFactoryModifiedDays(tm, baseStaggered);
 
       tm.budget = Number((tm.budget - tier.cost).toFixed(1));
       tm.capSpent = Number(((tm.capSpent || 0) + tier.cost).toFixed(1));
+      atr.hoursLeft = Math.max(0, Math.round((atr.hoursLeft || 0) - (tier.atrHours || 20)));
+      tm.aiUpgradeSpendSeason = Number(((tm.aiUpgradeSpendSeason || 0) + tier.cost).toFixed(1));
       tm.aiTotalUpgradesSeason = (tm.aiTotalUpgradesSeason || 0) + 1;
+      tm.seasonPackagesUsed = (tm.seasonPackagesUsed || 0) + 1;
       if (typeof recordTelemetryUpgradeStarted === 'function') {
         recordTelemetryUpgradeStarted(tm.id, tier.id, tier.cost);
       }
@@ -1622,7 +1848,7 @@ function triggerAiPreSeasonDevelopment() {
         tierLabel: tier.label,
         baseGain: tier.gain,
         gain: previewGain,
-        corrRisk: tier.corrRisk ?? 0.12,
+        corrRisk: getTeamWindTunnelModifiedCorrRisk(tm, tier.corrRisk ?? 0.12),
         daysLeft: staggeredDays,
         cost: tier.cost
       });
@@ -1634,7 +1860,7 @@ function processAiDailyUpdates() {
   if (!gameState || !gameState.teams) return;
   ensureMarketAndAiDefaults();
 
-  // 1. Avanzamento sviluppi R&D in corso per le scuderie IA (con rendimenti decrescenti + rischio correlazione)
+  // 1. Avanzamento sviluppi R&D e cantieri HQ in corso per le scuderie IA
   const stillPending = [];
   (gameState.aiPendingUpgrades || []).forEach(upg => {
     upg.daysLeft = (upg.daysLeft ?? 18) - 1;
@@ -1662,37 +1888,110 @@ function processAiDailyUpdates() {
   });
   gameState.aiPendingUpgrades = stillPending;
 
-  // 2. Ogni 5 giorni le scuderie IA valutano nuovi investimenti R&D con stesse regole utente:
-  // max 2 slot attivi (max 1 major attivo, max 2 major/stagione), cadenza 3-4 pacchetti top team / 1-2 team minori
+  // Avanzamento cantieri HQ IA
+  (gameState.teams || []).forEach(tm => {
+    if (tm.id === gameState.userTeamId || !tm.pendingHqUpgrade) return;
+    tm.pendingHqUpgrade.daysLeft = (tm.pendingHqUpgrade.daysLeft ?? 1) - 1;
+    if (tm.pendingHqUpgrade.daysLeft <= 0) {
+      const hqJob = tm.pendingHqUpgrade;
+      tm.hq = tm.hq || createDefaultTeamHq(tm);
+      tm.hq[hqJob.facilityKey] = Math.min(10, Number(hqJob.targetLevel || (getTeamHqLevel(tm, hqJob.facilityKey) + 1)));
+      tm.pendingHqUpgrade = null;
+      if (hqJob.facilityKey === 'windTunnel') {
+        const atrObj = ensureTeamAtrForCurrentPeriod(tm);
+        atrObj.hoursMax = (atrObj.hoursMax || 180) + 4;
+        atrObj.hoursLeft = (atrObj.hoursLeft || 0) + 4;
+      }
+      pushMediaQuote('Infrastrutture HQ', `${tm.name} potenzia ${hqJob.label} al Livello ${tm.hq[hqJob.facilityKey]}/10.`);
+    }
+  });
+
+  // 2. Ogni 5 giorni le scuderie IA valutano nuovi investimenti R&D (con ATR + Tetto Pacchetti + Fabbrica HQ) e potenziamenti HQ
   if ((gameState.careerDay || 1) % 5 === 0) {
     const capLimit = getBudgetCapLimit();
+    const pkgCap = getTeamSeasonalPackageLimit();
     const aiTeams = gameState.teams.filter(t => t.id !== gameState.userTeamId);
     const maxCarAvg = Math.max(...gameState.teams.map(t => (t.aero + t.pu + t.chassis) / 3));
+    const curDateParts = String(gameState.currentDate || '2026-03-01').split('-');
+    const curMonth = Number(curDateParts[1] || 3);
 
     aiTeams.forEach(tm => {
+      const isTop4Ai = tm.prestige >= 90 || ['mclaren', 'redbull', 'ferrari', 'mercedes'].includes(tm.id);
+
+      // Valutazione potenziamento Sede HQ IA (fuori Budget Cap, cassa eccedente)
+      if (!tm.pendingHqUpgrade && Math.random() < (isTop4Ai ? 0.14 : 0.11)) {
+        const hqReserve = isTop4Ai ? 32.0 : 25.0;
+        const spareCash = Number((tm.budget - hqReserve).toFixed(1));
+        const keys = typeof HQ_FACILITIES !== 'undefined' ? Object.keys(HQ_FACILITIES) : ['factory', 'windTunnel', 'simulator', 'medical', 'scouting', 'hqCommercial'];
+        const sortedFacs = keys
+          .map(k => ({ k, lv: getTeamHqLevel(tm, k), quote: getHqUpgradeQuote(tm, k) }))
+          .filter(x => x.quote && !x.quote.maxed && spareCash >= x.quote.cost)
+          .sort((a, b) => {
+            const prioA = (a.k === 'factory' && a.lv < 5) ? -2 : ((a.k === 'windTunnel' || a.k === 'factory') ? -0.5 : 0);
+            const prioB = (b.k === 'factory' && b.lv < 5) ? -2 : ((b.k === 'windTunnel' || b.k === 'factory') ? -0.5 : 0);
+            return (a.lv + prioA) - (b.lv + prioB);
+          });
+        if (sortedFacs.length > 0) {
+          const chosenHq = sortedFacs[0].quote;
+          tm.budget = Number((tm.budget - chosenHq.cost).toFixed(1));
+          tm.pendingHqUpgrade = {
+            facilityKey: chosenHq.facilityKey,
+            label: chosenHq.label,
+            icon: chosenHq.icon,
+            targetLevel: chosenHq.targetLevel,
+            cost: chosenHq.cost,
+            daysLeft: chosenHq.days,
+            totalDays: chosenHq.days
+          };
+        }
+      }
+
       const teamPending = gameState.aiPendingUpgrades.filter(u => u.teamId === tm.id);
-      if (teamPending.length >= 2) return;
+      const maxSlots = getTeamMaxRndSlots(tm);
+      if (teamPending.length >= maxSlots) return;
 
-      const annualPkgLimit = tm.prestige >= 88 ? 4 : (tm.prestige >= 76 ? 3 : 2);
-      if ((tm.aiTotalUpgradesSeason || 0) >= annualPkgLimit) return;
+      const annualPkgLimit = Math.min(pkgCap, isTop4Ai ? 7 : (tm.prestige >= 76 ? 4 : 3));
+      if ((tm.seasonPackagesUsed || 0) >= annualPkgLimit) return;
 
+      // Scaglionamento stagionale per i Top 4: sviluppo distribuito da Marzo fino a Settembre/Ottobre
+      if (isTop4Ai) {
+        if (curMonth >= 11) return;
+        if (curMonth <= 4 && (tm.seasonPackagesUsed || 0) >= 3) return;
+        if (curMonth <= 6 && (tm.seasonPackagesUsed || 0) >= 4) return;
+        if (curMonth <= 8 && (tm.seasonPackagesUsed || 0) >= 5) return;
+        if (curMonth <= 9 && (tm.seasonPackagesUsed || 0) >= 6) return;
+      }
+
+      const atr = ensureTeamAtrForCurrentPeriod(tm);
       const capRem = Number((capLimit - (tm.capSpent || 0)).toFixed(1));
-      const cashReserve = 18.0;
+      const cashReserve = isTop4Ai ? 14.0 : 18.0;
       const spendableCash = Number((tm.budget - cashReserve).toFixed(1));
-      if (spendableCash < RND_TIERS.minor.cost || capRem < RND_TIERS.minor.cost) return;
+      if (spendableCash < RND_TIERS.minor.cost || capRem < RND_TIERS.minor.cost || (atr.hoursLeft || 0) < RND_TIERS.minor.atrHours) return;
 
       const carAvg = (tm.aero + tm.pu + tm.chassis) / 3;
       const behindLeader = Math.max(0, maxCarAvg - carAvg);
-      const ambitionProb = Math.min(0.32, 0.08 + (tm.prestige / 750) + behindLeader * 0.01);
+      const baseAmbition = Math.min(0.32, 0.08 + (tm.prestige / 750) + behindLeader * 0.01);
+      const ambitionProb = isTop4Ai
+        ? Math.min(0.45, baseAmbition * 1.20 + (curMonth >= 6 && curMonth <= 10 ? 0.08 : 0))
+        : baseAmbition;
       if (Math.random() > ambitionProb) return;
 
+      const curRndSpend = Number(tm.aiUpgradeSpendSeason || 0);
+      const maxAiRndSpend = isTop4Ai ? 38.0 : 28.0;
+      const rndSpendRem = Number((maxAiRndSpend - curRndSpend).toFixed(1));
+      if (rndSpendRem < RND_TIERS.minor.cost) return;
+
+      const factoryLv = getTeamHqLevel(tm, 'factory');
       const hasActiveMajor = teamPending.some(u => u.tierKey === 'major');
-      const canMajor = !hasActiveMajor && (tm.majorUpgradesUsed || 0) < 2 && spendableCash >= RND_TIERS.major.cost && capRem >= RND_TIERS.major.cost;
+      const canMajor = factoryLv >= (RND_TIERS.major.minFactoryLevel || 5) && !hasActiveMajor && (tm.majorUpgradesUsed || 0) < 2 && spendableCash >= RND_TIERS.major.cost && capRem >= RND_TIERS.major.cost && rndSpendRem >= RND_TIERS.major.cost && (atr.hoursLeft || 0) >= RND_TIERS.major.atrHours;
+      const canStandard = factoryLv >= (RND_TIERS.standard.minFactoryLevel || 2) && spendableCash >= RND_TIERS.standard.cost && capRem >= RND_TIERS.standard.cost && rndSpendRem >= RND_TIERS.standard.cost && (atr.hoursLeft || 0) >= RND_TIERS.standard.atrHours;
 
       let chosenTier = RND_TIERS.minor;
-      if (canMajor && ((tm.prestige >= 86 && Math.random() < 0.45) || Math.random() < 0.20)) {
+      const majorChance = isTop4Ai ? 0.54 : 0.20;
+      const standardChance = isTop4Ai ? 0.70 : 0.58;
+      if (canMajor && ((tm.prestige >= 86 && Math.random() < majorChance) || Math.random() < (isTop4Ai ? 0.24 : 0.20))) {
         chosenTier = RND_TIERS.major;
-      } else if (spendableCash >= RND_TIERS.standard.cost && capRem >= RND_TIERS.standard.cost && Math.random() < 0.58) {
+      } else if (canStandard && Math.random() < standardChance) {
         chosenTier = RND_TIERS.standard;
       }
 
@@ -1706,7 +2005,10 @@ function processAiDailyUpdates() {
 
       tm.budget = Number((tm.budget - chosenTier.cost).toFixed(1));
       tm.capSpent = Number(((tm.capSpent || 0) + chosenTier.cost).toFixed(1));
+      atr.hoursLeft = Math.max(0, Math.round((atr.hoursLeft || 0) - (chosenTier.atrHours || 20)));
+      tm.aiUpgradeSpendSeason = Number((curRndSpend + chosenTier.cost).toFixed(1));
       tm.aiTotalUpgradesSeason = (tm.aiTotalUpgradesSeason || 0) + 1;
+      tm.seasonPackagesUsed = (tm.seasonPackagesUsed || 0) + 1;
       if (chosenTier.id === 'major') {
         tm.majorUpgradesUsed = (tm.majorUpgradesUsed || 0) + 1;
       }
@@ -1722,8 +2024,8 @@ function processAiDailyUpdates() {
         tierLabel: chosenTier.label,
         baseGain: chosenTier.gain,
         gain: previewGain,
-        corrRisk: chosenTier.corrRisk ?? 0.12,
-        daysLeft: chosenTier.days,
+        corrRisk: getTeamWindTunnelModifiedCorrRisk(tm, chosenTier.corrRisk ?? 0.12),
+        daysLeft: getTeamFactoryModifiedDays(tm, chosenTier.days),
         cost: chosenTier.cost
       });
     });
@@ -1735,6 +2037,42 @@ function processAiDailyUpdates() {
   if (!gameState.offSeasonMarket?.active && (gameState.round || 1) >= 12 && (gameState.lastAiSillySeasonRound || 0) < gameState.round) {
     gameState.lastAiSillySeasonRound = gameState.round;
     runAiSillySeasonTick();
+  }
+}
+
+function applyElasticMoraleDelta(driver, rawDelta) {
+  if (!driver) return Number(rawDelta || 0);
+  const cur = typeof getDriverMorale === 'function' ? getDriverMorale(driver) : (driver.morale ?? driver.mood ?? 65);
+  let delta = Number(rawDelta || 0);
+  if (delta > 0 && cur >= 80) {
+    delta = delta >= 2 ? Math.floor(delta * 0.5) : 0;
+    if (cur >= 84 && (driver.points || 0) <= 0) {
+      delta = 0;
+    }
+  } else if (delta < 0 && cur <= 25) {
+    delta = Math.abs(delta) >= 2 ? -Math.floor(Math.abs(delta) * 0.5) : 0;
+  }
+  return delta;
+}
+
+function applyPostGpMoraleMeanReversion(driver, pos = 22, retired = false) {
+  if (!driver) return;
+  const cur = typeof getDriverMorale === 'function' ? getDriverMorale(driver) : (driver.morale ?? driver.mood ?? 65);
+  let next = cur;
+  if (cur >= 80 && (retired || pos > 3)) {
+    const pull = (cur >= 88 && pos > 6) || (cur >= 82 && (driver.points || 0) <= 0) ? 2 : 1;
+    next = Math.max(76, cur - pull);
+  } else if (cur <= 22) {
+    const pull = cur <= 10 ? 2 : 1;
+    next = Math.min(25, cur + pull);
+  }
+  if (next !== cur) {
+    if (typeof setDriverMorale === 'function') {
+      setDriverMorale(driver, next);
+    } else {
+      driver.morale = next;
+      driver.mood = next;
+    }
   }
 }
 
@@ -1754,9 +2092,14 @@ function evaluateDriversMarketMood() {
     if ((d.points || 0) > (tm.objective <= 4 ? 40 : 12)) drift += 1;
 
     if (drift !== 0) {
-      d.mood = Math.max(15, Math.min(96, (d.mood ?? 65) + drift));
+      const curM = typeof getDriverMorale === 'function' ? getDriverMorale(d) : (d.morale ?? d.mood ?? 65);
+      const scaledDrift = applyElasticMoraleDelta(d, drift);
+      const bounded = Math.max(15, Math.min(96, curM + scaledDrift));
+      if (typeof setDriverMorale === 'function') setDriverMorale(d, bounded);
+      else { d.morale = bounded; d.mood = bounded; }
     }
-    d.transferRequest = (d.mood ?? 65) < 42 || (d.ovr >= 88 && carGap > 9.5);
+    const afterM = typeof getDriverMorale === 'function' ? getDriverMorale(d) : (d.mood ?? 65);
+    d.transferRequest = afterM < 42 || (d.ovr >= 88 && carGap > 9.5);
   });
 }
 
@@ -2079,9 +2422,12 @@ function processOffSeasonAiMarket(options = {}) {
 function processOffSeasonRegulations(sortedTeamsLastSeason) {
   if (!gameState) return;
   const isMajorRegChange = ((gameState.season + 1) % 3 === 0); // Cambio regolamentare più deciso ogni 3 anni (es. 2028, 2031)
+  const userTm = getUserTeam();
+  const simLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(userTm, 'simulator') : 5;
+  const simResearchMult = Math.max(0.84, 1 + (simLv - 5) * 0.04);
   const userNextSeasonInv = Number(gameState.nextSeasonResearchInvested || 0);
-  const resetMitigation = Math.min(0.18, (userNextSeasonInv / 5) * 0.04);
-  const userResearchBoost = Math.min(2.0, (userNextSeasonInv / 5) * 0.35);
+  const resetMitigation = Math.min(0.20, (userNextSeasonInv / 5) * 0.04 * simResearchMult);
+  const userResearchBoost = Math.min(2.3, (userNextSeasonInv / 5) * 0.35 * simResearchMult);
 
   sortedTeamsLastSeason.forEach((sortedTm, rankIdx) => {
     const tm = getTeam(sortedTm.id);
@@ -2101,9 +2447,10 @@ function processOffSeasonRegulations(sortedTeamsLastSeason) {
       const cur = tm[stat] || 80;
       let nextVal = cur - Math.max(0, cur - baseline) * resetFactor;
 
-      // Sviluppo invernale delle scuderie IA proporzionato al prestigio + variabilità contenuta
+      // Sviluppo invernale delle scuderie IA proporzionato al prestigio + HQ media
       if (tm.id !== gameState.userTeamId) {
-        const winterRoll = 0.4 + (tm.prestige / 100) * 1.1 + (Math.random() * 0.9 - 0.35);
+        const hqAvg = typeof getTeamHqAvgLevel === 'function' ? getTeamHqAvgLevel(tm) : 5.0;
+        const winterRoll = 0.4 + (tm.prestige / 100) * 0.95 + (hqAvg - 5) * 0.05 + (Math.random() * 0.85 - 0.35);
         nextVal += winterRoll;
       } else {
         nextVal += 0.6 + userResearchBoost;
@@ -2112,9 +2459,13 @@ function processOffSeasonRegulations(sortedTeamsLastSeason) {
       tm[stat] = Number(Math.max(72, Math.min(97, nextVal)).toFixed(1));
     });
 
-    // Azzeramento contatori sviluppo e riallineamento garage per nuova stagione
+    // Azzeramento contatori sviluppo, pacchetti annui e allocazione ATR Periodo 1 (scala inversa classifica)
     tm.majorUpgradesUsed = 0;
+    tm.seasonPackagesUsed = 0;
     tm.aiTotalUpgradesSeason = 0;
+    tm.aiUpgradeSpendSeason = 0;
+    const newAtrAlloc = computeTeamAtrAllocationHours(tm, rankIdx, sortedTeamsLastSeason);
+    tm.atr = { period: 1, hoursLeft: newAtrAlloc, hoursMax: newAtrAlloc, rankAtReset: rankIdx + 1 };
     tm.carComponentPools = createDefaultCarComponentPools();
     if (tm.pitCrew) {
       tm.pitCrew.fatigue = 10;
@@ -2313,14 +2664,35 @@ function startNewSeasonAfterOffSeason(silent = false) {
     }
   });
 
-  processOffSeasonRegulations(fallbackSorted);
-  gameState.offSeasonMarket = null;
-  gameState.season += 1;
-  gameState.round = 1;
-
-  const feb22 = new Date(Date.UTC(gameState.season, 1, 22));
+  const nextSeasonNum = gameState.season + 1;
+  const feb22 = new Date(Date.UTC(nextSeasonNum, 1, 22));
   const offsetToMonday = (8 - feb22.getUTCDay()) % 7;
   feb22.setUTCDate(feb22.getUTCDate() + offsetToMonday);
+  const prevIso = gameState.currentDate || `${gameState.season}-12-28`;
+  const prevDt = new Date(`${prevIso}T00:00:00Z`);
+  const winterJumpDays = Math.max(0, Math.round((feb22.getTime() - prevDt.getTime()) / 86400000));
+  if (winterJumpDays > 0) {
+    (gameState.teams || []).forEach(tm => {
+      if (!tm?.pendingHqUpgrade) return;
+      tm.pendingHqUpgrade.daysLeft = (tm.pendingHqUpgrade.daysLeft ?? 1) - winterJumpDays;
+      if (tm.pendingHqUpgrade.daysLeft <= 0) {
+        const job = tm.pendingHqUpgrade;
+        tm.hq = tm.hq || createDefaultTeamHq(tm);
+        tm.hq[job.facilityKey] = Math.min(10, Number(job.targetLevel || (getTeamHqLevel(tm, job.facilityKey) + 1)));
+        tm.pendingHqUpgrade = null;
+        if (tm.id === gameState.userTeamId) {
+          gameState.unreadHqCount = (gameState.unreadHqCount || 0) + 1;
+          gameState.newsFeed.unshift(`🏢 SEDE HQ POTENZIATA (Pausa Invernale): ${job.icon || ''} ${job.label} raggiunge il Livello ${tm.hq[job.facilityKey]}/10!`);
+          pushMediaQuote('Infrastrutture HQ', `${tm.name} inaugura durante l'inverno il Livello ${tm.hq[job.facilityKey]}/10 per ${job.label}.`);
+        }
+      }
+    });
+  }
+
+  processOffSeasonRegulations(fallbackSorted);
+  gameState.offSeasonMarket = null;
+  gameState.season = nextSeasonNum;
+  gameState.round = 1;
   gameState.currentDate = toIsoDateUTC(feb22);
   gameState.lastMonthlyBillingYm = gameState.currentDate.slice(0, 7);
   gameState.isRaceWeekendActive = false;

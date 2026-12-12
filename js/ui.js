@@ -384,11 +384,11 @@ function renderHubView() {
               <div class="grid grid-cols-2 gap-2">
                 <button ${activityDoneToday || simDone ? 'disabled' : ''} onclick="runExtraActivity('simulator')" class="${(activityDoneToday || simDone) ? 'p-2.5 rounded-xl bg-f1bg border border-f1border text-left opacity-45 cursor-not-allowed' : 'p-2.5 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-left transition'}">
                   <div class="text-xs font-extrabold text-white">🎮 Sim. ${track.name}</div>
-                  <div class="text-[10px] font-mono-num ${simDone ? 'text-emerald-400' : 'text-amber-300'}">${simDone ? 'Pronto per FP1 ✓' : '-€2.0M (Cap) · FP1 54%'}</div>
+                  <div class="text-[10px] font-mono-num ${simDone ? 'text-emerald-400' : 'text-amber-300'}">${simDone ? 'Pronto per FP1 ✓' : `-€2.0M (Cap) · FP1 ${typeof getUserSimulatorConfidenceBase === 'function' ? getUserSimulatorConfidenceBase() : 54}%`}</div>
                 </button>
-                <button ${activityDoneToday || atr.used >= atr.limit ? 'disabled' : ''} onclick="runExtraActivity('wind_tunnel')" class="${(activityDoneToday || atr.used >= atr.limit) ? 'p-2.5 rounded-xl bg-f1bg border border-f1border text-left opacity-45 cursor-not-allowed' : 'p-2.5 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-left transition'}">
+                <button ${activityDoneToday || atr.used >= atr.limit || (atr.hoursLeft ?? 0) < (typeof ATR_EXTRA_SESSION_HOURS !== 'undefined' ? ATR_EXTRA_SESSION_HOURS : 24) ? 'disabled' : ''} onclick="runExtraActivity('wind_tunnel')" class="${(activityDoneToday || atr.used >= atr.limit || (atr.hoursLeft ?? 0) < (typeof ATR_EXTRA_SESSION_HOURS !== 'undefined' ? ATR_EXTRA_SESSION_HOURS : 24)) ? 'p-2.5 rounded-xl bg-f1bg border border-f1border text-left opacity-45 cursor-not-allowed' : 'p-2.5 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-left transition'}">
                   <div class="text-xs font-extrabold text-white">💨 Galleria Vento</div>
-                  <div class="text-[10px] font-mono-num ${atr.used >= atr.limit ? 'text-red-400' : 'text-amber-300'}">ATR ${atr.used}/${atr.limit} · -€3.5M · +0.6 Aero</div>
+                  <div class="text-[10px] font-mono-num ${(atr.used >= atr.limit || (atr.hoursLeft ?? 0) < 24) ? 'text-red-400' : 'text-amber-300'}">${atr.hoursLeft ?? 0}h ATR (${atr.used}/${atr.limit}) · -24h · -€3.5M</div>
                 </button>
                 <button ${activityDoneToday || mediaDone ? 'disabled' : ''} onclick="runExtraActivity('media_sponsor')" class="${(activityDoneToday || mediaDone) ? 'p-2.5 rounded-xl bg-f1bg border border-f1border text-left opacity-45 cursor-not-allowed' : 'p-2.5 rounded-xl bg-f1bg hover:bg-slate-800 border border-f1border text-left transition'}">
                   <div class="text-xs font-extrabold text-white">🎤 Media Day</div>
@@ -652,9 +652,10 @@ function renderRndView() {
       </div>
 
       <div class="lg:col-span-7 space-y-3.5">
-        <div class="grid grid-cols-2 gap-1.5 bg-f1card p-1 rounded-2xl border border-f1border">
-          <button onclick="setRndSection('garage')" class="py-2 rounded-xl text-xs font-extrabold transition ${rndSec === 'garage' ? 'bg-f1red text-white' : 'text-slate-400'}">🔧 Garage & Auto</button>
-          <button onclick="setRndSection('rnd')" class="py-2 rounded-xl text-xs font-extrabold transition ${rndSec === 'rnd' ? 'bg-sky-600 text-white' : 'text-slate-400'}">🧪 Sviluppo R&D</button>
+        <div class="grid grid-cols-3 gap-1.5 bg-f1card p-1 rounded-2xl border border-f1border">
+          <button onclick="setRndSection('garage')" class="py-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition ${rndSec === 'garage' ? 'bg-f1red text-white' : 'text-slate-400'}">🔧 Garage</button>
+          <button onclick="setRndSection('rnd')" class="py-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition ${rndSec === 'rnd' ? 'bg-sky-600 text-white' : 'text-slate-400'}">🧪 Sviluppo R&D</button>
+          <button onclick="setRndSection('hq')" class="py-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition ${rndSec === 'hq' ? 'bg-emerald-600 text-white' : 'text-slate-400'}">🏢 Sede & HQ</button>
         </div>
 
         ${rndSec === 'garage' ? (() => {
@@ -773,18 +774,55 @@ function renderRndView() {
             </div>
           </div>
           `;
-        })() : (() => {
+        })() : (rndSec === 'rnd' ? (() => {
           const majorUsed = team.majorUpgradesUsed || 0;
+          const pkgUsed = team.seasonPackagesUsed || 0;
+          const pkgLimit = typeof getTeamSeasonalPackageLimit === 'function' ? getTeamSeasonalPackageLimit() : 7;
+          const factoryLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(team, 'factory') : 5;
+          const wtLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(team, 'windTunnel') : 5;
+          const simLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(team, 'simulator') : 5;
+          const maxSlots = typeof getTeamMaxRndSlots === 'function' ? getTeamMaxRndSlots(team) : 2;
           const activeMajor = pendingList.some(u => u.tierKey === 'major');
-          const slotsFull = pendingList.length >= 2;
+          const slotsFull = pendingList.length >= maxSlots;
+          const pkgCapReached = pkgUsed >= pkgLimit;
+          const teamAtr = typeof ensureTeamAtrForCurrentPeriod === 'function'
+            ? ensureTeamAtrForCurrentPeriod(team)
+            : { period: 1, hoursLeft: 180, hoursMax: 180, rankAtReset: team.objective || 6 };
+          const atrPct = teamAtr.hoursMax > 0 ? Math.min(100, Math.max(0, (teamAtr.hoursLeft / teamAtr.hoursMax) * 100)) : 0;
           const nsUnlocked = typeof isNextSeasonResearchUnlocked === 'function' ? isNextSeasonResearchUnlocked() : false;
           const nsInvested = Number(gameState.nextSeasonResearchInvested || 0);
-          const nsMitPct = Math.round(Math.min(16, (nsInvested / 5) * 3.8));
-          const nsBoost = Math.min(2.4, (nsInvested / 5) * 0.40);
+          const simResearchMult = Math.max(0.84, 1 + (simLv - 5) * 0.04);
+          const nsMitPct = Math.round(Math.min(20, (nsInvested / 5) * 4.0 * simResearchMult));
+          const nsBoost = Math.min(2.3, (nsInvested / 5) * 0.35 * simResearchMult);
           return `
-          <div class="bg-f1card border border-f1border rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num">
-            <span class="${slotsFull ? 'text-amber-300 font-black' : 'text-sky-300 font-bold'}">🏭 Slot Fabbrica: ${pendingList.length}/2 attivi</span>
-            <span class="${majorUsed >= 2 ? 'text-red-400 font-black' : 'text-slate-300 font-bold'}">🚀 Agg. Maggiori Stagione: ${majorUsed}/2</span>
+          <div class="bg-f1card border border-f1border rounded-2xl p-3 space-y-2.5">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-num text-[11px]">
+              <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+                <div class="text-[9px] text-slate-400 uppercase">Slot Fabbrica (Lv.${factoryLv})</div>
+                <div class="font-black ${slotsFull ? 'text-amber-300' : 'text-sky-300'}">${pendingList.length}/${maxSlots} attivi</div>
+              </div>
+              <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+                <div class="text-[9px] text-slate-400 uppercase">Tetto Annuo Pacchetti</div>
+                <div class="font-black ${pkgCapReached ? 'text-red-400' : 'text-white'}">${pkgUsed}/${pkgLimit} usati</div>
+              </div>
+              <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+                <div class="text-[9px] text-slate-400 uppercase">Agg. Maggiori</div>
+                <div class="font-black ${majorUsed >= 2 || factoryLv < 5 ? 'text-amber-300' : 'text-emerald-400'}">${factoryLv < 5 ? 'Lock Lv.5' : `${majorUsed}/2`}</div>
+              </div>
+              <div class="bg-f1bg p-2 rounded-xl border border-f1border/70">
+                <div class="text-[9px] text-slate-400 uppercase">Galleria ATR (P${teamAtr.period})</div>
+                <div class="font-black ${teamAtr.hoursLeft < 20 ? 'text-red-400' : 'text-emerald-400'}">${Math.round(teamAtr.hoursLeft)}h / ${Math.round(teamAtr.hoursMax)}h</div>
+              </div>
+            </div>
+            <div class="space-y-1">
+              <div class="flex justify-between text-[10px] font-mono-num text-slate-400">
+                <span>Ore Galleria del Vento ATR FIA (Scala inversa P${teamAtr.rankAtReset || team.objective || 6} · Galleria HQ Lv.${wtLv})</span>
+                <span>${Math.round(atrPct)}% disp.</span>
+              </div>
+              <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                <div class="h-full transition-all ${atrPct <= 20 ? 'bg-red-500' : (atrPct <= 45 ? 'bg-amber-400' : 'bg-emerald-400')}" style="width:${atrPct}%"></div>
+              </div>
+            </div>
           </div>
 
           ${confirmBox ? (() => {
@@ -813,7 +851,7 @@ function renderRndView() {
                     </button>
                   </div>
                 </div>
-                <div class="text-xs text-slate-200 font-mono-num">Costo: €${confirmBox.cost.toFixed(1)}M (nel Budget Cap) · Tempo: ${confirmBox.days} giorni</div>
+                <div class="text-xs text-slate-200 font-mono-num">Costo: €${confirmBox.cost.toFixed(1)}M (Cap) · ${confirmBox.atrHours || 20}h ATR · Tempo: ${confirmBox.days} gg</div>
                 <div class="grid grid-cols-2 gap-2">
                   <button onclick="cancelUpgradeConfirm()" class="py-2 rounded-xl bg-slate-800 text-xs font-extrabold text-slate-200">Annulla</button>
                   <button onclick="confirmAndBuyUpgrade()" class="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white">Conferma e Paga</button>
@@ -824,7 +862,7 @@ function renderRndView() {
 
           ${pendingList.length > 0 ? `
             <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2">
-              <div class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Lavori in Corso in Fabbrica (${pendingList.length}/2)</div>
+              <div class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Lavori in Corso in Fabbrica (${pendingList.length}/${maxSlots})</div>
               ${pendingList.map(u => {
                 const tCar = u.targetCar || 'both';
                 const targetTag = tCar === 1
@@ -834,7 +872,7 @@ function renderRndView() {
                   <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/70 flex items-center justify-between gap-2">
                     <div>
                       <div class="text-xs font-extrabold text-white uppercase">${u.area} · ${u.tierLabel || ''} (+${u.gain}) · <span class="text-amber-300">${targetTag}</span></div>
-                      <div class="text-[10px] text-slate-400 font-mono-num">Completamento tra ${u.daysLeft} gg · Costo €${Number(u.cost || 1.8).toFixed(1)}M · Rischio corr. ${Math.round((u.corrRisk ?? 0.1) * 100)}%</div>
+                      <div class="text-[10px] text-slate-400 font-mono-num">Completamento tra ${u.daysLeft} gg · Costo €${Number(u.cost || 1.8).toFixed(1)}M · ${u.atrHours || 20}h ATR · Rischio corr. ${Math.round((u.corrRisk ?? 0.1) * 100)}%</div>
                     </div>
                     <button onclick="cancelPendingUpgradeWithRefund('${u.id}')" class="px-2.5 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-[10px] font-extrabold text-red-200">
                       Annulla (-20%)
@@ -863,13 +901,21 @@ function renderRndView() {
                     const eff = typeof computeEffectiveUpgradeGain === 'function'
                       ? computeEffectiveUpgradeGain(areaObj.val, t.gain)
                       : { gain: t.gain, mult: 1.0 };
+                    const reqFactory = t.minFactoryLevel || 1;
+                    const factoryLock = factoryLv < reqFactory;
+                    const reqAtr = t.atrHours || 20;
+                    const atrLow = (teamAtr.hoursLeft || 0) < reqAtr;
+                    const modDays = typeof getTeamFactoryModifiedDays === 'function' ? getTeamFactoryModifiedDays(team, t.days) : t.days;
+                    const modRiskPct = Math.round((typeof getTeamWindTunnelModifiedCorrRisk === 'function' ? getTeamWindTunnelModifiedCorrRisk(team, t.corrRisk || 0.1) : (t.corrRisk || 0.1)) * 100);
                     const majorBlocked = t.id === 'major' && (activeMajor || majorUsed >= 2);
-                    const isDisabled = slotsFull || majorBlocked;
+                    const isDisabled = slotsFull || pkgCapReached || factoryLock || atrLow || majorBlocked;
                     return `
                       <button ${isDisabled ? 'disabled' : ''} onclick="requestUpgradeConfirm('${areaObj.key}', '${t.id}', 'both')" class="p-2 rounded-xl bg-f1bg border border-f1border text-left transition ${isDisabled ? 'opacity-45 cursor-not-allowed' : 'hover:bg-slate-800'}">
                         <div class="text-[11px] font-extrabold text-white leading-tight">${t.partHint || t.label}</div>
                         <div class="text-[10px] font-mono-num text-emerald-400 font-bold">+${eff.gain.toFixed(2)} ${eff.mult < 1 ? `<span class="text-slate-400">(${Math.round(eff.mult * 100)}%)</span>` : ''}</div>
-                        <div class="text-[10px] font-mono-num text-amber-300">€${t.cost.toFixed(1)}M · ${t.days}gg · ${Math.round((t.corrRisk || 0.1) * 100)}%</div>
+                        <div class="text-[9.5px] font-mono-num ${factoryLock || atrLow ? 'text-red-400 font-bold' : 'text-amber-300'}">
+                          ${factoryLock ? `Richiede Fab. Lv.${reqFactory}` : `€${t.cost.toFixed(1)}M · ${modDays}gg · ${reqAtr}h · ${modRiskPct}%`}
+                        </div>
                       </button>
                     `;
                   }).join('')}
@@ -884,7 +930,7 @@ function renderRndView() {
                 <div class="text-xs font-extrabold uppercase tracking-wider text-purple-300">🔬 Ricerca & Sviluppo Prossima Stagione</div>
                 <div class="text-[11px] text-slate-400">
                   ${nsUnlocked
-                    ? `Riduce la perdita regolamentare nel passaggio al ${gameState.season + 1} (nel Budget Cap).`
+                    ? `Riduce la perdita regolamentare nel passaggio al ${gameState.season + 1} (Simulatore HQ Lv.${simLv}).`
                     : `Sbloccata da Giugno (${gameState.season}-06-01) per preparare la monoposto ${gameState.season + 1}.`}
                 </div>
               </div>
@@ -907,7 +953,198 @@ function renderRndView() {
             </div>
           </div>
         `;
-        })()}
+        })() : (() => {
+          const inspectId = gameState.hqInspectTeamId || team.id;
+          const inspectTeam = getTeam(inspectId) || team;
+          const isUserHq = inspectTeam.id === team.id;
+          const hqAvg = typeof getTeamHqAvgLevel === 'function' ? getTeamHqAvgLevel(inspectTeam) : 5.0;
+          const activeHqBuild = inspectTeam.pendingHqUpgrade || null;
+          const facList = typeof HQ_FACILITIES !== 'undefined' ? Object.values(HQ_FACILITIES) : [];
+          const commLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(inspectTeam, 'hqCommercial') : 5;
+          const commBonusGp = Number((Math.max(0, commLv - 1) * 0.20).toFixed(1));
+          const fixedMo = typeof getMonthlyFixedOperatingCost === 'function' ? getMonthlyFixedOperatingCost(inspectTeam) : 6.5;
+          const inspectAtr = typeof ensureTeamAtrForCurrentPeriod === 'function' ? ensureTeamAtrForCurrentPeriod(inspectTeam) : { period: 1, hoursLeft: 180, hoursMax: 180 };
+
+          const getFacilityEffectSummary = (key, lv) => {
+            if (key === 'factory') {
+              const slots = lv >= 4 ? 2 : 1;
+              const majTxt = lv >= 5 ? 'Maggiori OK' : 'Maggiori Lv.5';
+              const spd = lv >= 5 ? `-${(lv - 5) * 3}% gg` : `+${(5 - lv) * 6}% gg`;
+              return `${slots} slot R&D · ${majTxt} · Tempo ${spd}`;
+            }
+            if (key === 'windTunnel') {
+              const riskMod = Math.round((6 - lv) * 1.5 * 10) / 10;
+              const atrMod = (lv - 5) * 4;
+              return `Corr. ${riskMod > 0 ? `+${riskMod}%` : `${riskMod}%`} · ATR ${atrMod >= 0 ? `+${atrMod}h` : `${atrMod}h`}`;
+            }
+            if (key === 'simulator') {
+              const fpConf = Math.max(46, Math.min(64, 46 + (lv - 1) * 2));
+              const xpMod = Math.round((lv - 5) * 0.6);
+              return `FP1 Sim ${fpConf}% · XP ${xpMod >= 0 ? `+${xpMod}` : xpMod} · R&D Futura ${Math.round((1 + (lv - 5) * 0.04) * 100)}%`;
+            }
+            if (key === 'medical') {
+              const recD = 1 + Math.round(lv * 0.6);
+              const gpRed = Math.max(0, (lv - 5) * 4);
+              return `Recupero -${recD}%/gg · Fatica GP -${gpRed}%`;
+            }
+            if (key === 'scouting') {
+              const disc = Math.round(Math.max(0, lv - 3) * 2.5);
+              const yXp = Math.round((lv - 5) * 0.7);
+              return `Sconto firma -${disc}% · XP U24 ${yXp >= 0 ? `+${yXp}` : yXp}`;
+            }
+            return `+€${(Math.max(0, lv - 1) * 0.20).toFixed(1)}M/GP (fuori Cap) · Appeal mercato`;
+          };
+
+          const allTeamsSorted = [...(gameState.teams || [])].sort((a, b) => (getTeamHqAvgLevel(b) - getTeamHqAvgLevel(a)) || ((b.prestige || 75) - (a.prestige || 75)));
+
+          return `
+          <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-2.5 h-6 rounded-full shrink-0" style="background:${inspectTeam.color}"></span>
+                <div class="min-w-0">
+                  <div class="text-xs font-extrabold uppercase tracking-wider text-emerald-400">
+                    ${isUserHq ? 'Sede Centrale Scuderia (La Tua HQ)' : `Analisi Sede HQ — ${inspectTeam.name}`}
+                  </div>
+                  <div class="text-[11px] font-mono-num text-slate-300">
+                    Media Infrastrutture: <strong class="text-white">${hqAvg.toFixed(1)}/10</strong> · Hospitality +€${commBonusGp.toFixed(1)}M/GP · Fissi €${fixedMo.toFixed(1)}M/m
+                  </div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                ${!isUserHq ? `<button type="button" onclick="setHqInspectTeam('${team.id}')" class="px-2.5 py-1.5 rounded-lg bg-f1red hover:bg-red-600 text-[10px] font-extrabold text-white">Mia HQ</button>` : ''}
+                <select onchange="setHqInspectTeam(this.value)" class="bg-f1bg border border-f1border rounded-lg px-2 py-1.5 text-[11px] font-bold text-white focus:outline-none">
+                  ${gameState.teams.map(t => `<option value="${t.id}" ${t.id === inspectTeam.id ? 'selected' : ''}>${t.id === team.id ? '★ ' : ''}${t.short} · ${t.name}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+
+            <div class="text-[10px] text-slate-400 bg-f1bg px-3 py-2 rounded-xl border border-f1border/70 flex flex-wrap items-center justify-between gap-2 font-mono-num">
+              <span>CapEx Infrastrutture: <strong class="text-emerald-300">Fuori Budget Cap FIA</strong> (solo Cassa Liquida)</span>
+              <span>ATR P${inspectAtr.period}: <strong class="text-sky-300">${Math.round(inspectAtr.hoursLeft)}h / ${Math.round(inspectAtr.hoursMax)}h</strong></span>
+            </div>
+
+            ${activeHqBuild ? (() => {
+              const totD = Math.max(1, Number(activeHqBuild.totalDays || 30));
+              const donePct = Math.min(100, Math.max(5, Math.round(((totD - (activeHqBuild.daysLeft || 0)) / totD) * 100)));
+              return `
+                <div class="bg-emerald-950/35 border border-emerald-500/45 rounded-xl p-3 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-extrabold text-white truncate">🏗️ Cantiere Attivo: ${activeHqBuild.icon || ''} ${activeHqBuild.label} → Lv.${activeHqBuild.targetLevel}/10</div>
+                      <div class="text-[10px] font-mono-num text-emerald-300">Completamento tra ${activeHqBuild.daysLeft} gg (${donePct}%) · Investimento €${Number(activeHqBuild.cost || 0).toFixed(1)}M</div>
+                    </div>
+                    ${isUserHq ? `
+                      <button type="button" onclick="cancelPendingHqUpgrade()" class="px-2.5 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-[10px] font-extrabold text-red-200 shrink-0">
+                        Annulla (-20%)
+                      </button>
+                    ` : ''}
+                  </div>
+                  <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div class="h-full bg-emerald-400 transition-all" style="width:${donePct}%"></div>
+                  </div>
+                </div>
+              `;
+            })() : ''}
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            ${facList.map(fac => {
+              const lv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(inspectTeam, fac.key) : 5;
+              const quote = typeof getHqUpgradeQuote === 'function' ? getHqUpgradeQuote(inspectTeam, fac.key) : { maxed: lv >= 10, cost: 15, days: 35, targetLevel: lv + 1 };
+              const isBuildingThis = activeHqBuild?.facilityKey === fac.key;
+              const canAfford = inspectTeam.budget >= (quote.cost || 0);
+              const btnDisabled = !isUserHq || !!activeHqBuild || quote.maxed || !canAfford;
+              return `
+                <div class="bg-f1card border ${isBuildingThis ? 'border-emerald-400/70' : 'border-f1border'} rounded-2xl p-3.5 space-y-2.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-extrabold text-white truncate">${fac.icon} ${fac.label}</div>
+                      <div class="text-[10px] text-slate-400 leading-snug mt-0.5">${fac.desc}</div>
+                    </div>
+                    <span class="px-2 py-0.5 rounded-lg bg-f1bg border border-f1border text-[11px] font-mono-num font-black ${lv >= 8 ? 'text-emerald-400' : (lv >= 5 ? 'text-sky-300' : 'text-amber-300')} shrink-0">
+                      Lv.${lv}/10
+                    </span>
+                  </div>
+
+                  <div class="grid grid-cols-10 gap-1">
+                    ${Array.from({ length: 10 }, (_, idx) => {
+                      const filled = idx < lv;
+                      const nextSeg = isBuildingThis && idx === lv;
+                      return `<div class="h-1.5 rounded-sm ${filled ? 'bg-emerald-400' : (nextSeg ? 'bg-amber-400 animate-pulse' : 'bg-slate-800')}"></div>`;
+                    }).join('')}
+                  </div>
+
+                  <div class="text-[10px] font-mono-num text-sky-300 bg-f1bg px-2.5 py-1.5 rounded-xl border border-f1border/70">
+                    ${getFacilityEffectSummary(fac.key, lv)}
+                  </div>
+
+                  ${isUserHq ? `
+                    <button type="button" ${btnDisabled ? 'disabled' : ''} onclick="requestHqUpgrade('${fac.key}')" class="w-full py-2 px-3 rounded-xl border text-[11px] font-extrabold font-mono-num transition ${btnDisabled ? 'bg-f1bg border-f1border text-slate-500 opacity-55 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/60 text-white'}">
+                      ${quote.maxed
+                        ? '✓ Livello Massimo (10/10)'
+                        : (isBuildingThis
+                          ? `🏗️ In costruzione (${activeHqBuild.daysLeft} gg)`
+                          : (activeHqBuild
+                            ? `Cantiere occupato (Lv.${lv}→${quote.targetLevel})`
+                            : (!canAfford
+                              ? `Cassa insuff. (serve €${quote.cost.toFixed(1)}M)`
+                              : `Potenzia Lv.${quote.targetLevel} · €${quote.cost.toFixed(1)}M · ${quote.days}gg`)))}
+                    </button>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2">
+            <div class="flex items-center justify-between">
+              <div class="text-xs font-extrabold uppercase tracking-wider text-amber-300">Confronto Sedi HQ Griglia F1</div>
+              <span class="text-[10px] text-slate-400">Tocca una scuderia per ispezionarla</span>
+            </div>
+            <div class="overflow-x-auto no-scrollbar">
+              <table class="w-full text-[10px] font-mono-num text-left border-collapse">
+                <thead>
+                  <tr class="text-slate-400 border-b border-f1border">
+                    <th class="py-1.5 pr-2">Scuderia</th>
+                    <th class="py-1.5 px-1 text-center">Med</th>
+                    <th class="py-1.5 px-1 text-center" title="Fabbrica">🏭</th>
+                    <th class="py-1.5 px-1 text-center" title="Galleria Vento">💨</th>
+                    <th class="py-1.5 px-1 text-center" title="Simulatore">🎮</th>
+                    <th class="py-1.5 px-1 text-center" title="Centro Medico">🏥</th>
+                    <th class="py-1.5 px-1 text-center" title="Scouting">🏋️</th>
+                    <th class="py-1.5 px-1 text-center" title="Hospitality">🏛️</th>
+                    <th class="py-1.5 pl-1 text-right">ATR</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${allTeamsSorted.map(tm => {
+                    const avg = getTeamHqAvgLevel(tm).toFixed(1);
+                    const isMe = tm.id === team.id;
+                    const isSel = tm.id === inspectTeam.id;
+                    const tAtr = ensureTeamAtrForCurrentPeriod(tm);
+                    return `
+                      <tr onclick="setHqInspectTeam('${tm.id}')" class="border-b border-f1border/40 cursor-pointer transition ${isSel ? 'bg-slate-800/80' : 'hover:bg-slate-900/60'}">
+                        <td class="py-1.5 pr-2 font-sans font-extrabold ${isMe ? 'text-amber-300' : 'text-white'} whitespace-nowrap">
+                          <span class="inline-block w-1.5 h-2.5 rounded-full mr-1" style="background:${tm.color}"></span>${tm.short}${tm.pendingHqUpgrade ? ' 🏗️' : ''}
+                        </td>
+                        <td class="py-1.5 px-1 text-center font-black text-emerald-400">${avg}</td>
+                        <td class="py-1.5 px-1 text-center text-slate-200">${getTeamHqLevel(tm, 'factory')}</td>
+                        <td class="py-1.5 px-1 text-center text-slate-200">${getTeamHqLevel(tm, 'windTunnel')}</td>
+                        <td class="py-1.5 px-1 text-center text-slate-200">${getTeamHqLevel(tm, 'simulator')}</td>
+                        <td class="py-1.5 px-1 text-center text-slate-200">${getTeamHqLevel(tm, 'medical')}</td>
+                        <td class="py-1.5 px-1 text-center text-slate-200">${getTeamHqLevel(tm, 'scouting')}</td>
+                        <td class="py-1.5 px-1 text-center text-slate-200">${getTeamHqLevel(tm, 'hqCommercial')}</td>
+                        <td class="py-1.5 pl-1 text-right text-sky-300">${Math.round(tAtr.hoursLeft)}h</td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          `;
+        })())}
       </div>
     </div>
   `;
