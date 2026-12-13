@@ -20,9 +20,16 @@ function initWeekendState(roundNum, userTeamId, drivers) {
     diff: Math.max(1, Math.min(10, baseDiff - (baseDiff > 2 ? 1 : 0)))
   };
 
+  const uTeamObj = (typeof gameState !== 'undefined' && gameState?.teams && typeof getTeam === 'function')
+    ? getTeam(userTeamId)
+    : null;
+  const reMember = uTeamObj && typeof getTeamStaffMember === 'function'
+    ? getTeamStaffMember(uTeamObj, 'raceEngineer')
+    : (typeof INITIAL_TEAM_STAFF !== 'undefined' ? INITIAL_TEAM_STAFF[userTeamId]?.raceEngineer : null);
+  const reInitBonus = reMember ? Math.max(0, Math.round(((reMember.rating || 80) - 78) * 0.5)) : 0;
   const makeDriverSetup = (initWing = 5, initSusp = 5, initBrake = 5, initRide = 5, initDiff = 5) => ({
     wing: initWing, susp: initSusp, brake: initBrake, ride: initRide, diff: initDiff,
-    confidence: 35,
+    confidence: Math.min(60, 35 + reInitBonus),
     plan: 'race', // 'quali' | 'race' | 'tyre'
     programs: { quali: 0, race: 0, tyre: 0 }, // 0..100% conoscenza programma
     fpRunsDone: 0,
@@ -302,7 +309,10 @@ function evaluateSingleDriverFpRun(w, slotKey, drv) {
   const diffDiff = setup.diff - target.diff;
 
   const totalErr = Math.abs(diffWing) + Math.abs(diffSusp) + Math.abs(diffBrake) + Math.abs(diffRide) + Math.abs(diffDiff);
-  const gain = Math.max(8, Math.min(28, 28 - totalErr * 2));
+  const uTeamFp = typeof getUserTeam === 'function' ? getUserTeam() : null;
+  const reFp = typeof getTeamStaffMember === 'function' ? getTeamStaffMember(uTeamFp, 'raceEngineer') : null;
+  const reRunBonus = reFp ? (reFp.rating >= 90 ? 3 : (reFp.rating >= 84 ? 2 : (reFp.rating >= 78 ? 1 : 0))) : 0;
+  const gain = Math.max(8, Math.min(31, 28 - totalErr * 2 + reRunBonus));
   setup.confidence = Math.min(100, setup.confidence + gain);
   setup.fpRunsDone = (setup.fpRunsDone || 0) + 1;
   setup.lastError = totalErr;
@@ -1010,10 +1020,21 @@ function evaluatePostSessionDriverMoraleAndOvr(sessionType, entries, track) {
       ? -5.0
       : (entry.seriousError ? -2.8 : 0.7);
 
+    const tmObj = getTeam(drv.teamId);
+    const isTopTeamSeat = !!tmObj && ((tmObj.objective || 6) <= 3 || (tmObj.prestige || 75) >= 90);
+
     const weighted = carScore * 0.60 + mateScore * 0.25 + errScore * 0.15;
-    const rawDelta = isRace
+    let rawDelta = isRace
       ? Math.max(-5, Math.min(5, Math.round(weighted)))
       : Math.max(-3, Math.min(3, Math.round(weighted * 0.65)));
+
+    // Effetto pressione Top Team: in una scuderia da titolo i risultati sotto attese pesano di più sul morale
+    if (isTopTeamSeat && !isMechDnf && rawDelta < 0 && (carDiff <= -3 || entry.accidentFault)) {
+      rawDelta = Math.max(-7, Math.round(rawDelta * 1.35));
+      if (isRace && myPos >= 8 && expPos <= 6 && rawDelta <= -4) {
+        pushMediaQuote('Pressione Top Team', `🔥 Pressione alta su ${drv.name} in ${tmObj.name}: solo P${myPos} con una monoposto da vertice.`);
+      }
+    }
 
     const reasonParts = [];
     reasonParts.push(carDiff >= 2 ? `oltre il potenziale auto (P${myPos} vs atteso P${expPos})` : (carDiff <= -3 ? `sotto il potenziale auto (P${myPos} vs atteso P${expPos})` : `in linea col potenziale (P${myPos})`));
@@ -1046,7 +1067,17 @@ function evaluatePostSessionDriverMoraleAndOvr(sessionType, entries, track) {
     });
     if (drv.formStreak.length > 5) drv.formStreak.length = 5;
 
-    // Crescita / Calo OVR calibrati per fascia d'età dopo ogni GP
+    // Salva prestazione in Qualifica per integrarla nella valutazione completa del weekend domenicale
+    if (isQuali) {
+      drv._lastQualiPerf = {
+        round: gameState.round,
+        carDiff,
+        mateDiff,
+        accidentFault: !!entry.accidentFault
+      };
+    }
+
+    // Crescita / Calo OVR dinamici basati su prestazioni in pista, auto, compagno, età e forza attuale
     if (isRace) {
       const curMorale = typeof getDriverMorale === 'function' ? getDriverMorale(drv) : (drv.morale ?? drv.mood ?? 65);
       if (curMorale < 35) {
@@ -1056,49 +1087,172 @@ function evaluatePostSessionDriverMoraleAndOvr(sessionType, entries, track) {
       }
 
       const age = drv.age || 25;
-      const cap = Math.max(drv.ovr, drv.potential || drv.ovr);
-      const currentFloat = typeof drv.ovrFloat === 'number' ? drv.ovrFloat : Number(drv.ovr || 80);
-      const goodResult = !entry.retired && !entry.dsqCompoundRule && !entry.accidentFault && (carDiff >= 0 || myPos <= 8 || myPos < matePos);
-      let ovrDelta = 0;
+      const curOvr = Number(drv.ovr || 80);
+      const cap = Math.min(99, Math.max(curOvr, drv.potential || curOvr));
+      const currentFloat = typeof drv.ovrFloat === 'number' ? drv.ovrFloat : curOvr;
+      const potGap = Math.max(0, cap - currentFloat);
 
-      if (age <= 23) {
-        // Giovani (18-23): +0.07 / +0.125 per GP SOLO con morale >= 75 e ottimi risultati (~+1.5/+3 in 24 GP)
-        if (curMorale >= 75 && goodResult && currentFloat < cap) {
-          const quality = Math.min(1, Math.max(0, (carDiff + 2) / 7));
-          ovrDelta = Number((0.07 + quality * 0.055).toFixed(2));
-        } else if (curMorale >= 45 && goodResult && currentFloat < cap) {
-          ovrDelta = 0.02;
-        }
-      } else if (age <= 30) {
-        // Pieno carriera (24-30): crescita quasi nulla (+0.02..+0.04 SOLO con morale >= 85; max +1/stagione)
-        if (drv.lowMoraleStreak >= 3) {
-          ovrDelta = Number((-0.18 - Math.min(0.10, (35 - curMorale) * 0.005)).toFixed(2));
-          if (drv.teamId === gameState.userTeamId || drv.ovr >= 86) {
-            pushMediaQuote('Crisi Pilota', `📉 CROLLO DI RENDIMENTO per ${drv.name}: ${drv.lowMoraleStreak} GP di fila con morale critico (${curMorale}%), OVR in calo (${ovrDelta.toFixed(2)}).`);
+      // Confronto pesato col compagno in base alla forza relativa del compagno
+      const mateDriver = mateEntry ? gameState.drivers.find(d => d.id === mateEntry.driverId) : null;
+      const mateOvrGap = mateDriver ? ((mateDriver.ovr || 80) - curOvr) : 0;
+      const mateWeightBoost = mateDiff > 0
+        ? (1 + Math.max(-0.20, Math.min(0.40, mateOvrGap * 0.04)))
+        : (1 + Math.max(-0.20, Math.min(0.40, -mateOvrGap * 0.04)));
+      const effectiveMateTerm = isMechDnf ? 0 : (Math.max(-5, Math.min(5, mateDiff * 0.55)) * mateWeightBoost);
+
+      // Bonus risultato assoluto per evitare che chi vince sull'auto migliore abbia carDiff ~ 0
+      const excellenceBonus = entry.retired
+        ? 0
+        : (myPos === 1 ? 2.1 : (myPos <= 3 ? 1.25 : (myPos <= 6 ? 0.55 : (myPos <= 10 && expPos >= 13 ? 0.5 : 0))));
+
+      // Contributo della Qualifica del weekend
+      const qPerf = (drv._lastQualiPerf && drv._lastQualiPerf.round === gameState.round) ? drv._lastQualiPerf : null;
+      let qualiContribution = 0;
+      if (qPerf) {
+        qualiContribution = Math.max(-1.4, Math.min(1.4, qPerf.carDiff * 0.24 + qPerf.mateDiff * 0.14 - (qPerf.accidentFault ? 0.9 : 0)));
+      }
+      delete drv._lastQualiPerf;
+
+      const faultPenalty = (entry.accidentFault || entry.dsqCompoundRule) ? -2.3 : (entry.seriousError ? -1.0 : 0);
+      let perfScore = (carDiff * 0.60) + excellenceBonus + (effectiveMateTerm * 0.65) + qualiContribution + faultPenalty;
+      if (isMechDnf) {
+        // Un guasto tecnico (es. PU o cambio) non penalizza la valutazione del pilota
+        perfScore = Math.max(0, perfScore);
+      }
+      perfScore = Number(Math.max(-6.5, Math.min(6.5, perfScore)).toFixed(2));
+
+      // Sblocco potenziale dinamico (+1/+2) per talenti under 24 che sfondano il proprio tetto con prestazioni eccellenti
+      if (age <= 24 && !entry.retired && !entry.accidentFault && !entry.dsqCompoundRule) {
+        const canBreakthrough = cap < 97 && (drv.breakthroughPotentialGained || 0) < 2;
+        if (canBreakthrough && perfScore >= 1.8 && currentFloat >= cap - 2.0) {
+          drv.eliteBreakthroughStreak = (drv.eliteBreakthroughStreak || 0) + 1;
+          if (drv.eliteBreakthroughStreak >= 5) {
+            drv.potential = Math.min(97, (drv.potential || curOvr) + 1);
+            drv.breakthroughPotentialGained = (drv.breakthroughPotentialGained || 0) + 1;
+            drv.eliteBreakthroughStreak = 0;
+            const btMsg = `🌟 SCOPERTA TALENTO: ${drv.name} (${drv.age} anni) supera ogni aspettativa e sblocca +1 Potenziale (nuovo tetto ${drv.potential})!`;
+            gameState.newsFeed.unshift(btMsg);
+            pushMediaQuote('Talenti & Crescita', btMsg);
           }
-        } else if (curMorale >= 85 && goodResult && currentFloat < cap) {
-          const quality = Math.min(1, Math.max(0, (carDiff + 2) / 7));
-          ovrDelta = Number((0.02 + quality * 0.02).toFixed(2));
+        } else if (perfScore < 0.5 && !isMechDnf) {
+          drv.eliteBreakthroughStreak = Math.max(0, (drv.eliteBreakthroughStreak || 0) - 1);
+        }
+      }
+
+      // Rendimenti decrescenti in base alla forza attuale (OVR) e alla vicinanza al potenziale
+      const activeCap = Math.min(99, Math.max(curOvr, drv.potential || curOvr));
+      const activePotGap = Math.max(0, activeCap - currentFloat);
+      let ovrGrowMult = curOvr >= 92 ? 0.40 : (curOvr >= 88 ? 0.65 : (curOvr >= 84 ? 0.85 : 1.08));
+      if (activePotGap < 1.5) {
+        ovrGrowMult *= Math.max(0.35, activePotGap / 1.5);
+      }
+      const moralePosMult = curMorale >= 75 ? 1.15 : (curMorale >= 50 ? 0.90 : 0.55);
+      const moraleNegMult = curMorale < 40 ? 1.25 : (curMorale >= 70 ? 0.80 : 1.0);
+
+      let ovrDelta = 0;
+      if (age <= 23) {
+        // Giovani (18-23): alta reattività ai risultati in pista (possono salire forte ma anche frenare/calare se sbagliano spesso)
+        if (perfScore >= 0.7 && currentFloat < activeCap) {
+          const norm = Math.min(1, (perfScore - 0.5) / 4.5);
+          ovrDelta = (0.045 + norm * 0.145) * ovrGrowMult * moralePosMult;
+        } else if (!isMechDnf && perfScore <= -2.0) {
+          const badNorm = Math.min(1, (Math.abs(perfScore) - 1.8) / 3.5);
+          ovrDelta = -(0.03 + badNorm * 0.065) * moraleNegMult;
+        }
+      } else if (age <= 29) {
+        // Pieno carriera (24-29): crescita e calo guidati direttamente dal confronto con macchina e compagno
+        if (!isMechDnf && drv.lowMoraleStreak >= 3) {
+          ovrDelta = -0.15 - Math.min(0.10, (35 - curMorale) * 0.005);
+          if (drv.teamId === gameState.userTeamId || curOvr >= 86) {
+            pushMediaQuote('Crisi Pilota', `📉 CROLLO DI RENDIMENTO per ${drv.name}: ${drv.lowMoraleStreak} GP di fila con morale critico (${curMorale}%), OVR in calo.`);
+          }
+        } else if (perfScore >= 1.1 && currentFloat < activeCap) {
+          const norm = Math.min(1, (perfScore - 0.9) / 4.5);
+          ovrDelta = (0.025 + norm * 0.085) * ovrGrowMult * moralePosMult;
+        } else if (!isMechDnf && perfScore <= -1.6) {
+          const badNorm = Math.min(1, (Math.abs(perfScore) - 1.4) / 3.8);
+          ovrDelta = -(0.035 + badNorm * 0.095) * moraleNegMult;
+        }
+      } else if (age <= 32) {
+        // Esperti (30-32): picco maturo — leggero guadagno solo su grandi exploit, calo se in flessione netta
+        if (perfScore >= 2.2 && currentFloat < activeCap) {
+          const norm = Math.min(1, (perfScore - 2.0) / 3.5);
+          ovrDelta = (0.02 + norm * 0.035) * ovrGrowMult * moralePosMult;
+        } else if (!isMechDnf && (drv.lowMoraleStreak >= 3 || curMorale < 35)) {
+          ovrDelta = -0.14;
+        } else if (!isMechDnf && perfScore <= -1.4) {
+          const badNorm = Math.min(1, (Math.abs(perfScore) - 1.2) / 3.5);
+          ovrDelta = -(0.03 + badNorm * 0.08) * moraleNegMult;
         }
       } else {
-        // Veterani (31+): MAI aumento permanente di OVR; possono solo frenare il declino naturale
-        let dec = age >= 32 ? -0.06 : 0;
+        // Veterani (33+): declino fisiologico legato all'età, fortemente frenabile con grandi prestazioni e focus fisico
+        const baseDecline = age >= 40 ? -0.085 : (age >= 37 ? -0.065 : (age >= 34 ? -0.045 : -0.025));
         const hasPhysicalPrep = (typeof getActiveWeeklyFocus === 'function' && getActiveWeeklyFocus(drv) === 'physical') || (drv.trainingBoost || 0) > 0;
-        if (hasPhysicalPrep && curMorale >= 70) {
-          dec = Number((dec * 0.35).toFixed(2));
+        let dec = baseDecline;
+        if (perfScore >= 1.5 && curMorale >= 55) {
+          dec *= hasPhysicalPrep ? 0.20 : 0.35;
+        } else if (perfScore >= 0.3 && hasPhysicalPrep && curMorale >= 65) {
+          dec *= 0.45;
+        } else if (!isMechDnf && perfScore <= -1.5) {
+          dec -= Math.min(0.11, (Math.abs(perfScore) - 1.2) * 0.025);
         }
-        if (curMorale < 35) {
-          dec = -0.22;
+        if (!isMechDnf && curMorale < 35) {
+          dec -= 0.11;
         }
         ovrDelta = dec;
       }
 
-      if (ovrDelta !== 0 && typeof applyDriverExactOvrDelta === 'function') {
+      // Effetto pressione Top Team anche sull'OVR in caso di crollo prolungato
+      if (ovrDelta < 0 && isTopTeamSeat && !isMechDnf && perfScore <= -1.6) {
+        ovrDelta *= 1.25;
+      }
+      if (ovrDelta < 0 && drv.psychShield) {
+        ovrDelta *= 0.50;
+      }
+      ovrDelta = Number(ovrDelta.toFixed(2));
+
+      // Crescita/calo separati per Velocità (Pace), Costanza (Cons) e Gestione Gomme (TyreMgmt)
+      if (ovrDelta !== 0 && typeof applyDriverAttributeDeltas === 'function') {
         const oldOvr = drv.ovr;
-        const intDiff = applyDriverExactOvrDelta(drv, ovrDelta);
-        if (intDiff !== 0 && drv.teamId === gameState.userTeamId) {
-          const arrow = intDiff > 0 ? '📈' : '📉';
-          gameState.newsFeed.unshift(`${arrow} VALUTAZIONE ${drv.code}: Overall ${oldOvr} → ${drv.ovr} (Morale ${curMorale}%).`);
+        let paceWeight = 1.0;
+        let consWeight = 1.0;
+        let tyreWeight = 1.0;
+
+        if (ovrDelta > 0) {
+          // Qualifica forte + Giro veloce premiano Pace
+          const qualiPaceSignal = qPerf ? Math.max(-0.25, Math.min(0.45, qPerf.carDiff * 0.08 + qPerf.mateDiff * 0.06)) : 0;
+          paceWeight = Math.max(0.65, 1.0 + qualiPaceSignal + (entry.hasFastestLap ? 0.25 : 0));
+          // Gara pulita senza errori e rimonte premia Costanza
+          const gridGain = (typeof entry.gridPos === 'number' && typeof entry.pos === 'number') ? (entry.gridPos - entry.pos) : 0;
+          consWeight = Math.max(0.65, 1.0 + (!entry.seriousError && !entry.accidentFault ? 0.18 : -0.35) + (gridGain >= 3 ? 0.15 : 0));
+          // Fine gara con usura gomme controllata premia TyreMgmt
+          const wearEnd = typeof entry.tyreWearEnd === 'number' ? entry.tyreWearEnd : 55;
+          const tyreSignal = !entry.retired ? (wearEnd <= 52 ? 0.30 : (wearEnd >= 78 ? -0.25 : 0.05)) : 0;
+          tyreWeight = Math.max(0.60, 1.0 + tyreSignal);
+        } else {
+          // Calo mirato sull'aspetto dove il pilota ha faticato di più
+          const badQuali = qPerf && (qPerf.carDiff <= -3 || qPerf.accidentFault);
+          paceWeight = badQuali ? 1.25 : 0.85;
+          consWeight = (entry.accidentFault || entry.seriousError) ? 1.35 : 0.90;
+          const highWear = typeof entry.tyreWearEnd === 'number' && entry.tyreWearEnd >= 80;
+          tyreWeight = highWear ? 1.25 : 0.85;
+        }
+
+        const wNorm = (paceWeight * 0.38 + consWeight * 0.34 + tyreWeight * 0.28) || 1.0;
+        const paceDelta = Number((ovrDelta * (paceWeight / wNorm)).toFixed(2));
+        const consDelta = Number((ovrDelta * (consWeight / wNorm)).toFixed(2));
+        const tyreDelta = Number((ovrDelta * (tyreWeight / wNorm)).toFixed(2));
+
+        const { intDiff, attrChanges } = applyDriverAttributeDeltas(drv, { paceDelta, consDelta, tyreDelta });
+        if (drv.teamId === gameState.userTeamId && (intDiff !== 0 || Object.keys(attrChanges).length > 0)) {
+          const parts = [];
+          if (attrChanges.pace) parts.push(`Vel ${attrChanges.pace > 0 ? '+' : ''}${attrChanges.pace}`);
+          if (attrChanges.cons) parts.push(`Cos ${attrChanges.cons > 0 ? '+' : ''}${attrChanges.cons}`);
+          if (attrChanges.tyreMgmt) parts.push(`Gom ${attrChanges.tyreMgmt > 0 ? '+' : ''}${attrChanges.tyreMgmt}`);
+          const attrNote = parts.length ? ` [${parts.join(', ')}]` : '';
+          const arrow = (intDiff > 0 || (intDiff === 0 && ovrDelta > 0)) ? '📈' : '📉';
+          const reasonHint = perfScore >= 1.2 ? 'ottime prestazioni' : (perfScore <= -1.4 ? 'rendimento sotto attese' : `Morale ${curMorale}%`);
+          gameState.newsFeed.unshift(`${arrow} VALUTAZIONE ${drv.code}: Overall ${oldOvr} → ${drv.ovr}${attrNote} (${reasonHint}).`);
         }
       }
     }
@@ -1462,6 +1616,9 @@ function finishCurrentQualiStage() {
       generatePostSessionPress('quali', { gridOrder: fullGrid });
       if (typeof recordTelemetryQualiSession === 'function') {
         recordTelemetryQualiSession(q);
+      }
+      if (typeof recordCareerQualiResults === 'function') {
+        recordCareerQualiResults(q);
       }
       q.events.unshift(`🏁 Fine Q3! Pole Position per ${fullGrid[0]?.name} (P1 al via).`);
     } else {
@@ -1851,6 +2008,9 @@ function startLiveSprintRace() {
     weatherPlan,
     userPitCompounds,
     cars,
+    teamRadio: [],
+    radioFlags: {},
+    radioExpanded: false,
     events: [`⚡ Semafori verdi! Parte la Gara Sprint di ${track.name} (${sprintLaps} giri, nessuna sosta obbligatoria)!`]
   };
   w.phase = 'sprint_race';
@@ -1985,6 +2145,9 @@ function startLiveRace() {
     weatherPlan,
     userPitCompounds,
     cars,
+    teamRadio: [],
+    radioFlags: {},
+    radioExpanded: false,
     events: [`🚦 Semafori verdi! Parte il GP ${track.name} (${track.laps} giri)!`]
   };
   w.phase = 'race';
@@ -2079,6 +2242,200 @@ function buildCarStintTimeline(car, race) {
     segs.push({ startLap: curStart, endLap: totalLaps, compound: car.tyre || 'H', status: 'current' });
   }
   return segs;
+}
+
+function pushRaceTeamRadio(race, car, senderRole, text, tone = 'sky') {
+  if (!race || !car || !text) return;
+  race.teamRadio = race.teamRadio || [];
+  let senderLabel = `${car.code} · Pilota`;
+  if (senderRole === 'engineer') {
+    const uTeam = typeof getUserTeam === 'function' ? getUserTeam() : null;
+    const reMember = typeof getTeamStaffMember === 'function' ? getTeamStaffMember(uTeam, 'raceEngineer') : null;
+    const shortName = reMember?.name ? `Ing. ${reMember.name.split(' ').slice(-1)[0]}` : 'Ingegnere di Pista';
+    senderLabel = `${shortName} → ${car.code}`;
+  }
+  race.teamRadio.unshift({
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    lap: Math.max(1, race.currentLap || car.lap || 1),
+    driverId: car.driverId,
+    code: car.code,
+    teamColor: car.teamColor,
+    senderRole,
+    senderLabel,
+    text,
+    tone
+  });
+  if (race.teamRadio.length > 14) {
+    race.teamRadio.length = 14;
+  }
+}
+
+function toggleLiveTeamRadioLog() {
+  const race = getActiveRaceContext();
+  if (!race) return;
+  race.radioExpanded = !race.radioExpanded;
+  saveGame();
+  renderApp();
+}
+
+function computeIdealPitWindowForCar(car, race, track) {
+  if (!car || !race || race.isSprint || car.retired) {
+    return { active: false, label: 'Nessuna sosta (Sprint)' };
+  }
+  const totalLaps = Math.max(10, race.totalLaps || track?.laps || 56);
+  const curLap = Math.max(1, car.lap || 1);
+  const comp = TYRE_COMPOUNDS[car.tyre] || TYRE_COMPOUNDS.M;
+  const wetness = Number(race.trackWetness ?? (race.isWet ? 45 : 0));
+  const rainInt = Number(race.rainIntensity ?? (race.isWet ? 1 : 0));
+
+  if (comp.wet === 0 && (wetness >= 22 || (rainInt >= 1 && wetness >= 14))) {
+    return {
+      active: true,
+      urgent: true,
+      inWindow: true,
+      overdue: false,
+      startLap: curLap,
+      endLap: Math.min(totalLaps - 1, curLap + 2),
+      label: `BOX ORA → ${wetness >= 58 || rainInt === 2 ? 'Full Wet' : 'Inter'}`,
+      reason: 'wet'
+    };
+  }
+  if (comp.wet > 0 && rainInt === 0 && wetness <= 18) {
+    return {
+      active: true,
+      urgent: true,
+      inWindow: true,
+      overdue: false,
+      startLap: curLap,
+      endLap: Math.min(totalLaps - 1, curLap + 2),
+      label: 'BOX ORA → Slick',
+      reason: 'dry'
+    };
+  }
+
+  const wearPerLap = Math.max(0.55, computeTyreWearPerLap(car, track || CALENDAR_2026[0], race));
+  const curWear = Number(car.tyreWear || 0);
+  const lapsRemainingRace = Math.max(0, totalLaps - curLap);
+  const projectedEndWear = curWear + wearPerLap * lapsRemainingRace;
+  const usedCompounds = [...(car.completedStints || []).map(s => s.compound), car.tyre];
+  const ruleMet = typeof checkTwoCompoundRuleCompliance === 'function'
+    ? checkTwoCompoundRuleCompliance(usedCompounds).compliant
+    : (car.pitStops >= 1);
+
+  if (car.pitStops >= Math.max(1, car.plannedStops || 1) && ruleMet && projectedEndWear <= 82) {
+    return {
+      active: true,
+      toEnd: true,
+      inWindow: false,
+      overdue: false,
+      startLap: totalLaps,
+      endLap: totalLaps,
+      label: `Fino al traguardo (~${Math.round(projectedEndWear)}% fine)`
+    };
+  }
+
+  const lapsTo60 = Math.max(0, (60 - curWear) / wearPerLap);
+  const lapsTo74 = Math.max(1.5, (74 - curWear) / wearPerLap);
+  const startLap = Math.max(curLap + (curWear >= 60 ? 0 : 1), Math.min(totalLaps - 3, Math.round(curLap + lapsTo60)));
+  const endLap = Math.max(startLap + 2, Math.min(totalLaps - 1, Math.round(curLap + lapsTo74)));
+  const inWindow = curLap >= startLap && curLap <= endLap;
+  const overdue = curLap > endLap || curWear >= 75;
+  const scBonus = (race.safetyCar || race.vsc) && curLap >= Math.max(2, startLap - 5) && curLap < totalLaps - 2;
+
+  let label = `Giro ${startLap}–${endLap}`;
+  if (scBonus) label = `BOX OPPORTUNO (${race.safetyCar ? 'SC' : 'VSC'}) · G${startLap}–${endLap}`;
+  else if (overdue) label = `OLTRE FINESTRA (${startLap}–${endLap})`;
+  else if (inWindow) label = `IN FINESTRA ORA (G${startLap}–${endLap})`;
+
+  return {
+    active: true,
+    toEnd: false,
+    inWindow,
+    overdue,
+    scBonus,
+    startLap,
+    endLap,
+    label
+  };
+}
+
+function computeLiveUndercutRadar(car, race, track) {
+  if (!car || !race || car.retired) return [];
+  const totalLaps = Math.max(10, race.totalLaps || track?.laps || 56);
+  const trackBase = typeof computeTrackBaseLapSec === 'function' ? computeTrackBaseLapSec(track) : (track?.baseLap || 85.0);
+  const activeCars = (race.cars || []).filter(c => !c.retired).sort((a, b) => b.distanceLaps - a.distanceLaps);
+  const myIdx = activeCars.findIndex(c => c.driverId === car.driverId);
+  if (myIdx < 0) return [];
+
+  const alerts = [];
+  // Avversari davanti entro 3.0s
+  for (let i = myIdx - 1; i >= 0; i--) {
+    const ahead = activeCars[i];
+    if (ahead.teamId === car.teamId) continue;
+    const gapSec = Math.max(0, (ahead.distanceLaps - car.distanceLaps) * trackBase);
+    if (gapSec > 3.05) break;
+    if (!race.isSprint && !race.safetyCar && (car.tyreWear || 0) >= 38 && (ahead.tyreWear || 0) >= 34 && (car.lap || 0) >= 4 && (car.lap || 0) < totalLaps - 3) {
+      alerts.push({
+        type: 'undercut',
+        code: ahead.code,
+        gapSec: Number(gapSec.toFixed(1)),
+        tone: 'emerald',
+        text: `⚡ Undercut su ${ahead.code} (-${gapSec.toFixed(1)}s)`
+      });
+    } else if (!race.isSprint && (ahead.inPit || ahead.wasPitLap)) {
+      alerts.push({
+        type: 'overcut_opp',
+        code: ahead.code,
+        gapSec: Number(gapSec.toFixed(1)),
+        tone: 'sky',
+        text: `🟦 ${ahead.code} ai box (-${gapSec.toFixed(1)}s): valuta overcut`
+      });
+    } else {
+      alerts.push({
+        type: 'duel_ahead',
+        code: ahead.code,
+        gapSec: Number(gapSec.toFixed(1)),
+        tone: 'slate',
+        text: `🎯 In scia a ${ahead.code} (-${gapSec.toFixed(1)}s)`
+      });
+    }
+    break;
+  }
+
+  // Avversari dietro entro 3.0s
+  for (let i = myIdx + 1; i < activeCars.length; i++) {
+    const behind = activeCars[i];
+    if (behind.teamId === car.teamId) continue;
+    const gapSec = Math.max(0, (car.distanceLaps - behind.distanceLaps) * trackBase);
+    if (gapSec > 3.05) break;
+    if (!race.isSprint && (behind.inPit || behind.wasPitLap)) {
+      alerts.push({
+        type: 'cover',
+        code: behind.code,
+        gapSec: Number(gapSec.toFixed(1)),
+        tone: 'rose',
+        text: `🛡️ ${behind.code} tenta undercut (+${gapSec.toFixed(1)}s): copri ora`
+      });
+    } else if (!race.isSprint && (behind.tyreWear || 0) >= 40 && (car.tyreWear || 0) >= 34 && (car.lap || 0) >= 4 && (car.lap || 0) < totalLaps - 3) {
+      alerts.push({
+        type: 'undercut_risk',
+        code: behind.code,
+        gapSec: Number(gapSec.toFixed(1)),
+        tone: 'amber',
+        text: `⚠️ Rischio undercut ${behind.code} (+${gapSec.toFixed(1)}s)`
+      });
+    } else {
+      alerts.push({
+        type: 'pressure',
+        code: behind.code,
+        gapSec: Number(gapSec.toFixed(1)),
+        tone: 'slate',
+        text: `👀 ${behind.code} vicino (+${gapSec.toFixed(1)}s)`
+      });
+    }
+    break;
+  }
+  return alerts;
 }
 
 function syncCarStrategyToPreRace(car) {
@@ -2522,6 +2879,13 @@ function tickLiveRace(dtSec) {
     if (car.isUser && !car.warnedWearCritical && car.tyreWear >= 75) {
       car.warnedWearCritical = true;
       race.events.unshift(`⚠️ ${car.code}: degrado gomme critico (${Math.round(car.tyreWear)}%), calo netto sul passo!`);
+      pushRaceTeamRadio(race, car, 'driver', `Le gomme sono finite (${Math.round(car.tyreWear)}%), sto scivolando ovunque!`, 'rose');
+    } else if (car.isUser) {
+      car.radioFlags = car.radioFlags || {};
+      if (!car.radioFlags.graining && car.tyreWear >= 61 && car.tyreWear < 74) {
+        car.radioFlags.graining = true;
+        pushRaceTeamRadio(race, car, 'driver', `Le anteriori stanno andando in graining (${Math.round(car.tyreWear)}%), controlliamo la finestra pit.`, 'amber');
+      }
     }
 
     const completedLapNow = Math.max(0, Math.floor(car.distanceLaps));
@@ -2557,6 +2921,9 @@ function tickLiveRace(dtSec) {
         };
         if (!hadPrior || diffPrev >= 0.08 || car.isUser) {
           race.events.unshift(`🟣 GIRO VELOCE ${car.code}: ${formatLapTime(car.lastLapSec)} (G${car.lap})!`);
+        }
+        if (car.isUser) {
+          pushRaceTeamRadio(race, car, 'engineer', `Fucsia in tutti i settori: ${formatLapTime(car.lastLapSec)}, grande passo!`, 'purple');
         }
       }
 
@@ -2845,6 +3212,40 @@ function tickLiveRace(dtSec) {
     else if (curWetness >= 20) race.weather = 'In Asciugatura';
     else if (curWetness >= 8) race.weather = 'Umido';
     else race.weather = 'Asciutto';
+
+    // Team Radio contestuali di gara (meteo imminente, neutralizzazioni, opportunità undercut)
+    race.radioFlags = race.radioFlags || {};
+    const leadUserCar = race.cars.find(c => c.isUser && !c.retired) || null;
+    if (leadUserCar) {
+      if (wp && wp.type === 'rain_coming' && !race.radioFlags.rainWarn && race.currentLap >= Math.max(2, (wp.changeLap || 99) - 2) && race.currentLap < (wp.changeLap || 99)) {
+        race.radioFlags.rainWarn = true;
+        pushRaceTeamRadio(race, leadUserCar, 'engineer', `Radar meteo: ${wp.heavy ? 'acquazzone intenso' : 'pioggia leggera'} in arrivo tra 1-2 giri, prepara la sosta!`, 'sky');
+      }
+      if ((race.safetyCar || race.vsc) && !race.radioFlags[`sc_${race.currentLap}`] && !race.radioFlags.lastScRadioLap) {
+        race.radioFlags.lastScRadioLap = race.currentLap;
+        const pitWinCheck = computeIdealPitWindowForCar(leadUserCar, race, track);
+        if (pitWinCheck.scBonus && !race.isSprint) {
+          pushRaceTeamRadio(race, leadUserCar, 'engineer', `${race.safetyCar ? 'Safety Car' : 'VSC'} in pista! Finestra pit vantaggiosa, puoi risparmiare ~9s ai box!`, 'amber');
+        }
+      } else if (!race.safetyCar && !race.vsc) {
+        race.radioFlags.lastScRadioLap = null;
+      }
+      if (!race.isSprint && race.currentLap >= 6 && race.currentLap < totalLaps - 5) {
+        race.cars.filter(uc => uc.isUser && !uc.retired && !uc.inPit).forEach(uc => {
+          uc.radioFlags = uc.radioFlags || {};
+          const radar = computeLiveUndercutRadar(uc, race, track);
+          const underItem = radar.find(r => r.type === 'undercut' || r.type === 'cover');
+          if (underItem && !uc.radioFlags[`und_${underItem.code}`]) {
+            uc.radioFlags[`und_${underItem.code}`] = true;
+            if (underItem.type === 'undercut') {
+              pushRaceTeamRadio(race, uc, 'engineer', `Siamo a ${underItem.gapSec}s da ${underItem.code}: possiamo provare l'undercut a fine giro!`, 'emerald');
+            } else {
+              pushRaceTeamRadio(race, uc, 'engineer', `Attenzione, ${underItem.code} è rientrato ai box (+${underItem.gapSec}s): dobbiamo coprire subito!`, 'rose');
+            }
+          }
+        });
+      }
+    }
   }
 
   // Evoluzione continua dell'aderenza in base alle auto che girano in pista (+ pioggia / SC)
@@ -3184,6 +3585,7 @@ function finalizeRaceResults() {
       teamColor: c.teamColor,
       isUser: c.isUser,
       tyre: c.tyre,
+      tyreWearEnd: Math.round(c.tyreWear || 0),
       stints: [...(c.completedStints || []).map(s => s.compound), c.tyre],
       pitStops: c.pitStops,
       bestLap: c.bestLapSec,
@@ -3191,11 +3593,14 @@ function finalizeRaceResults() {
     };
   });
 
-  // Aggiornamento Morale (50% compagno / 35% potenziale auto / 15% errori) + Crescita/Crollo OVR post-GP
+  // Aggiornamento Morale (60% potenziale auto / 25% compagno / 15% errori + pressione Top Team) + Crescita/Crollo attributi e potenziale post-GP
   evaluatePostSessionDriverMoraleAndOvr('race', classification.map((row, idx) => ({
     driverId: row.driverId,
     teamId: row.teamId,
     pos: typeof row.pos === 'number' ? row.pos : (idx + 1),
+    gridPos: row.gridPos,
+    tyreWearEnd: row.tyreWearEnd,
+    hasFastestLap: !!(race.fastestLap && race.fastestLap.driverId === row.driverId),
     retired: row.retired,
     accidentFault: row.accidentFault,
     seriousError: row.seriousError,
@@ -3204,6 +3609,12 @@ function finalizeRaceResults() {
 
   if (typeof recordTelemetryRaceSession === 'function') {
     recordTelemetryRaceSession(race, classification);
+  }
+  if (typeof recordCareerRaceResults === 'function') {
+    recordCareerRaceResults(race, classification, track);
+  }
+  if (typeof evaluateBoardConfidencePostGp === 'function') {
+    evaluateBoardConfidencePostGp(classification, track);
   }
 
   userTeam.budget = Number((userTeam.budget + gpIncome).toFixed(1));
@@ -3347,6 +3758,9 @@ function applyEndOfSeasonPrizesAndReset() {
       t.wins = 0;
       t.podiums = 0;
     });
+    if (gameState.careerRecords?.teammateH2H) {
+      gameState.careerRecords.teammateH2H.season = {};
+    }
 
     if (typeof processOffSeasonAiMarket === 'function') {
       processOffSeasonAiMarket();
@@ -3442,12 +3856,17 @@ function updateLiveSessionDomOnly() {
   const track = CALENDAR_2026[gameState.round - 1] || CALENDAR_2026[0];
 
   if (w.phase === 'quali' || w.phase === 'sprint_quali') {
-    const { q } = getActiveQualiContext();
+    const { q, stages } = getActiveQualiContext();
     if (!q) return;
     const mins = Math.floor(q.timeLeftSec / 60);
     const secs = Math.floor(q.timeLeftSec % 60);
+    const hasCutoff = stages && q.stageIndex < stages.length - 1;
+    const isUrgentWindow = hasCutoff && !q.stageFinished && q.timeLeftSec <= 120;
     const clockEl = document.getElementById('quali-clock');
-    if (clockEl) clockEl.textContent = `⏱️ ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    if (clockEl) {
+      clockEl.textContent = `⏱️ ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      clockEl.className = `font-mono-num text-base font-black ${isUrgentWindow ? 'text-red-400 animate-pulse' : 'text-amber-300'}`;
+    }
 
     const grip = Math.round(q.trackGrip ?? (q.isWet ? 45 : 65));
     const gripPenaltySec = (((100 - grip) / 100) * 1.45).toFixed(2);
@@ -3476,6 +3895,13 @@ function updateLiveSessionDomOnly() {
         towerSecEl.innerHTML = renderQualiTimingMiniSectorsHtml(q, p);
       }
     });
+    if (typeof renderQualiEliminationRiskBannerHtml === 'function') {
+      const riskHtml = renderQualiEliminationRiskBannerHtml(q, stages, activeDrivers);
+      const desktopRiskEl = document.getElementById('quali-risk-banner');
+      if (desktopRiskEl) desktopRiskEl.innerHTML = riskHtml;
+      const mobileRiskEl = document.getElementById('quali-risk-banner-mobile');
+      if (mobileRiskEl) mobileRiskEl.innerHTML = riskHtml;
+    }
     return;
   }
 
@@ -3531,6 +3957,27 @@ function updateLiveSessionDomOnly() {
             secEl.innerHTML = `<span><strong class="text-sky-300">S1</strong> ${c.lastSectors[0].toFixed(2)}s</span><span><strong class="text-amber-300">S2</strong> ${c.lastSectors[1].toFixed(2)}s</span><span><strong class="text-purple-300">S3</strong> ${c.lastSectors[2].toFixed(2)}s</span>`;
           }
         }
+        const pitWinEl = document.getElementById(`car-pitwin-${c.driverId}`);
+        if (pitWinEl) {
+          const pw = computeIdealPitWindowForCar(c, race, track);
+          pitWinEl.textContent = pw.label || '';
+        }
+        const tacEl = document.getElementById(`car-tactics-${c.driverId}`);
+        if (tacEl) {
+          const alerts = computeLiveUndercutRadar(c, race, track);
+          tacEl.innerHTML = alerts.length
+            ? alerts.map(a => {
+                const cls = a.tone === 'emerald'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : (a.tone === 'rose'
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    : (a.tone === 'amber'
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      : (a.tone === 'sky' ? 'bg-sky-500/15 border-sky-500/40 text-sky-300' : 'bg-slate-800/80 border-slate-700 text-slate-300')));
+                return `<span class="px-2 py-0.5 rounded border text-[10px] font-bold ${cls}">${a.text}</span>`;
+              }).join('')
+            : `<span class="text-[10px] text-slate-500">Nessun rivale diretto entro ±3.0s</span>`;
+        }
       }
     });
 
@@ -3544,7 +3991,8 @@ function updateLiveSessionDomOnly() {
 function getQualiSnapshotSignature(q) {
   if (!q) return '';
   const order = getSortedQualiActive(q).map(p => `${p.driverId}:${p.status}:${p.tyre}:${p.bestLapSec.toFixed(3)}`).join('|');
-  return `${q.stageIndex}|${q.stageFinished}|${q.events.length}|${order}`;
+  const lastTwoMinsFlag = !q.stageFinished && q.timeLeftSec <= 120 ? 1 : 0;
+  return `${q.stageIndex}|${q.stageFinished}|${lastTwoMinsFlag}|${q.events.length}|${order}`;
 }
 
 function getRaceSnapshotSignature(race) {
@@ -3558,7 +4006,8 @@ function getRaceSnapshotSignature(race) {
     .join('|');
   const wetBucket = Math.round((race.trackWetness || 0) / 5);
   const gripBucket = Math.round((race.trackGrip || 80) / 5);
-  return `${race.currentLap}|${race.finished}|${race.safetyCar}|${race.vsc}|${race.rainIntensity}|${wetBucket}|${gripBucket}|${race.isWet}|${race.fastestLap?.driverId || ''}|${race.events.length}|${order}`;
+  const radioCount = race.teamRadio ? race.teamRadio.length : 0;
+  return `${race.currentLap}|${race.finished}|${race.safetyCar}|${race.vsc}|${race.rainIntensity}|${wetBucket}|${gripBucket}|${race.isWet}|${race.fastestLap?.driverId || ''}|${race.events.length}|${radioCount}|${order}`;
 }
 
 function startSessionAnimationLoop() {

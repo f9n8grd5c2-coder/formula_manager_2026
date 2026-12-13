@@ -327,21 +327,76 @@ function setTrainingTargetDriver(driverId) {
 function applyDriverExactOvrDelta(driver, delta) {
   if (!driver || !delta) return 0;
   const age = driver.age || 25;
-  if (delta > 0 && age >= 31) return 0;
+  if (delta > 0 && age >= 33) return 0;
   const oldInt = Math.round(driver.ovr || 80);
-  const maxCap = Math.max(oldInt, driver.potential || oldInt, 99);
+  const maxCap = Math.min(99, Math.max(oldInt, driver.potential || oldInt));
   const currentFloat = typeof driver.ovrFloat === 'number' ? driver.ovrFloat : oldInt;
   const targetFloat = Number(Math.max(68, Math.min(maxCap, currentFloat + delta)).toFixed(2));
   driver.ovrFloat = targetFloat;
   const newInt = Math.max(68, Math.min(maxCap, Math.round(targetFloat)));
   const intDiff = newInt - oldInt;
+  driver.attrFloats = driver.attrFloats || {
+    pace: Number(driver.pace ?? oldInt),
+    cons: Number(driver.cons ?? oldInt),
+    tyreMgmt: Number(driver.tyreMgmt ?? oldInt)
+  };
+  ['pace', 'cons', 'tyreMgmt'].forEach(k => {
+    driver.attrFloats[k] = Number(Math.max(66, Math.min(maxCap, (driver.attrFloats[k] ?? driver[k] ?? oldInt) + delta)).toFixed(2));
+    driver[k] = Math.max(66, Math.min(maxCap, Math.round(driver.attrFloats[k])));
+  });
   if (intDiff !== 0) {
     driver.ovr = newInt;
-    driver.pace = Math.max(66, Math.min(99, (driver.pace ?? oldInt) + intDiff));
-    driver.cons = Math.max(66, Math.min(99, (driver.cons ?? oldInt) + intDiff));
-    driver.tyreMgmt = Math.max(66, Math.min(99, (driver.tyreMgmt ?? oldInt) + intDiff));
   }
   return intDiff;
+}
+
+function applyDriverAttributeDeltas(driver, deltas = {}) {
+  if (!driver) return { intDiff: 0, attrChanges: {} };
+  const age = driver.age || 25;
+  const oldInt = Math.round(driver.ovr || 80);
+  const maxCap = Math.min(99, Math.max(oldInt, driver.potential || oldInt));
+  driver.attrFloats = driver.attrFloats || {
+    pace: Number(driver.pace ?? oldInt),
+    cons: Number(driver.cons ?? oldInt),
+    tyreMgmt: Number(driver.tyreMgmt ?? oldInt)
+  };
+
+  const clampDelta = (val) => {
+    const num = Number(val || 0);
+    if (num > 0 && age >= 33) return 0;
+    return num;
+  };
+  const dPace = clampDelta(deltas.paceDelta);
+  const dCons = clampDelta(deltas.consDelta);
+  const dTyre = clampDelta(deltas.tyreDelta);
+
+  const attrChanges = {};
+  const applyOne = (key, dVal) => {
+    if (!dVal) return 0;
+    const prevInt = Math.round(driver[key] ?? oldInt);
+    const prevF = typeof driver.attrFloats[key] === 'number' ? driver.attrFloats[key] : prevInt;
+    const nextF = Number(Math.max(66, Math.min(maxCap, prevF + dVal)).toFixed(2));
+    driver.attrFloats[key] = nextF;
+    const nextInt = Math.max(66, Math.min(maxCap, Math.round(nextF)));
+    driver[key] = nextInt;
+    if (nextInt !== prevInt) attrChanges[key] = nextInt - prevInt;
+    return nextF - prevF;
+  };
+
+  const effPace = applyOne('pace', dPace);
+  const effCons = applyOne('cons', dCons);
+  const effTyre = applyOne('tyreMgmt', dTyre);
+
+  const weightedDelta = effPace * 0.38 + effCons * 0.34 + effTyre * 0.28;
+  const currentOvrFloat = typeof driver.ovrFloat === 'number' ? driver.ovrFloat : oldInt;
+  const nextOvrFloat = Number(Math.max(68, Math.min(maxCap, currentOvrFloat + weightedDelta)).toFixed(2));
+  driver.ovrFloat = nextOvrFloat;
+  const newInt = Math.max(68, Math.min(maxCap, Math.round(nextOvrFloat)));
+  const intDiff = newInt - oldInt;
+  if (intDiff !== 0) {
+    driver.ovr = newInt;
+  }
+  return { intDiff, attrChanges };
 }
 
 function getActiveWeeklyFocus(driver) {
@@ -468,6 +523,12 @@ function awardDriverTrainingXp(driver, focus, xpGain) {
   while (xp >= 100 && (driver[focus] ?? driver.ovr ?? 80) < cap) {
     xp -= 100;
     driver[focus] = Math.min(cap, (driver[focus] ?? driver.ovr ?? 80) + 1);
+    driver.attrFloats = driver.attrFloats || {
+      pace: Number(driver.pace ?? driver.ovr ?? 80),
+      cons: Number(driver.cons ?? driver.ovr ?? 80),
+      tyreMgmt: Number(driver.tyreMgmt ?? driver.ovr ?? 80)
+    };
+    driver.attrFloats[focus] = Number(Math.max(driver.attrFloats[focus] ?? 0, driver[focus]).toFixed(2));
     leveledUp += 1;
   }
   if ((driver[focus] ?? driver.ovr ?? 80) >= cap) xp = 0;
@@ -541,10 +602,97 @@ function runDriverTraining(driverId, focus) {
   renderApp();
 }
 
+function getTeamStaffMember(team, role) {
+  if (!team) return { id: `def_${role}`, name: role === 'headAero' ? 'Capo Aero' : 'Ing. Pista', role, rating: 80, specialty: '', upgradesUsed: 0 };
+  if (!team.staff || !team.staff[role]) {
+    team.staff = typeof createDefaultTeamStaff === 'function' ? createDefaultTeamStaff(team) : {
+      headAero: { id: `ha_${team.id}`, name: 'Capo Aero', role: 'headAero', rating: 80, specialty: 'Sviluppo R&D', upgradesUsed: 0 },
+      raceEngineer: { id: `re_${team.id}`, name: 'Ing. di Pista', role: 'raceEngineer', rating: 80, specialty: 'Setup & Strategia', upgradesUsed: 0 }
+    };
+  }
+  return team.staff[role];
+}
+
+function getStaffUpgradeQuote(member) {
+  const cur = Math.round(Number(member?.rating ?? 80));
+  const maxRating = 96;
+  if (cur >= maxRating) return { maxed: true, current: cur, maxRating, cost: 0, target: cur };
+  const cost = Number(Math.max(2.4, 2.8 + Math.max(0, cur - 76) * 0.45).toFixed(1));
+  const target = Math.min(maxRating, cur + 2);
+  return { maxed: false, current: cur, maxRating, cost, target };
+}
+
+function upgradeTeamStaff(role) {
+  ensureMarketAndAiDefaults();
+  const team = getUserTeam();
+  if (!team) return;
+  const member = getTeamStaffMember(team, role);
+  const quote = getStaffUpgradeQuote(member);
+  if (quote.maxed) {
+    showToast(`${member.name} ha già raggiunto il livello massimo (${quote.maxRating}/99)!`, 'info');
+    return;
+  }
+  const roleLabel = typeof STAFF_ROLES !== 'undefined' && STAFF_ROLES[role] ? STAFF_ROLES[role].label : role;
+  if (!chargeTeamExpense(quote.cost, false, `Aggiornamento ${roleLabel}: ${member.name} (${quote.current}→${quote.target})`)) return;
+  member.rating = quote.target;
+  member.upgradesUsed = (member.upgradesUsed || 0) + 1;
+  pushMediaQuote('Reparto Tecnico', `${team.name} investe nella crescita di ${member.name} (${roleLabel}): rating salito a ${member.rating}/99.`);
+  showToast(`👔 ${member.name} potenziato a ${member.rating}/99 (-€${quote.cost.toFixed(1)}M fuori Cap)!`, 'success');
+  saveGame();
+  renderApp();
+}
+
+function openStaffMarketModal(role = 'headAero') {
+  ensureMarketAndAiDefaults();
+  if (typeof openModal === 'function') {
+    openModal('staff_market', { role });
+  }
+}
+
+function hireStaffCandidate(candidateId) {
+  ensureMarketAndAiDefaults();
+  const team = getUserTeam();
+  if (!team || !Array.isArray(gameState.staffMarket)) return;
+  const idx = gameState.staffMarket.findIndex(c => c.id === candidateId);
+  if (idx === -1) return;
+  const cand = gameState.staffMarket[idx];
+  const role = cand.role === 'raceEngineer' ? 'raceEngineer' : 'headAero';
+  const cost = Number(cand.hireCost || 5.0);
+  const roleLabel = typeof STAFF_ROLES !== 'undefined' && STAFF_ROLES[role] ? STAFF_ROLES[role].label : role;
+
+  if (!chargeTeamExpense(cost, false, `Ingaggio ${roleLabel}: ${cand.name}`)) return;
+
+  const outgoing = getTeamStaffMember(team, role);
+  gameState.staffMarket.splice(idx, 1);
+  if (outgoing && outgoing.name) {
+    gameState.staffMarket.push({
+      ...outgoing,
+      hireCost: Number(Math.max(2.5, (outgoing.rating - 72) * 0.48).toFixed(1))
+    });
+  }
+  team.staff[role] = {
+    id: cand.id,
+    name: cand.name,
+    role,
+    rating: cand.rating,
+    specialty: cand.specialty || 'Specialista F1',
+    upgradesUsed: cand.upgradesUsed || 0
+  };
+  pushMediaQuote('Mercato Tecnici', `${team.name} ingaggia ${cand.name} (${cand.rating}/99) come nuovo ${roleLabel}!`);
+  showToast(`👔 Ingaggiato ${cand.name} (${cand.rating}/99) come ${roleLabel}!`, 'success');
+  if (typeof closeModal === 'function') {
+    uiModal = null;
+  }
+  saveGame();
+  renderApp();
+}
+
 function getUserSimulatorConfidenceBase() {
   const tm = getUserTeam();
   const simLv = tm && typeof getTeamHqLevel === 'function' ? getTeamHqLevel(tm, 'simulator') : 5;
-  return Math.max(46, Math.min(64, 46 + (simLv - 1) * 2));
+  const reRating = tm ? (getTeamStaffMember(tm, 'raceEngineer').rating ?? 80) : 80;
+  const reBonus = Math.round((reRating - 80) * 0.55);
+  return Math.max(44, Math.min(72, 46 + (simLv - 1) * 2 + reBonus));
 }
 
 function applyCircuitSimPrepToFp(weekend, track) {
@@ -1117,16 +1265,20 @@ function investNextSeasonResearch(amount) {
 
 function getTeamFactoryModifiedDays(team, rawDays) {
   const factoryLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(team, 'factory') : 5;
-  const mult = factoryLv >= 5
+  const factoryMult = factoryLv >= 5
     ? Math.max(0.85, 1 - (factoryLv - 5) * 0.03)
     : (1 + (5 - factoryLv) * 0.06);
-  return Math.max(8, Math.round(Number(rawDays || 18) * mult));
+  const haRating = team ? (getTeamStaffMember(team, 'headAero').rating ?? 80) : 80;
+  const aeroSpeedMult = Math.max(0.85, Math.min(1.08, 1 - (haRating - 80) * 0.010));
+  return Math.max(7, Math.round(Number(rawDays || 18) * factoryMult * aeroSpeedMult));
 }
 
 function getTeamWindTunnelModifiedCorrRisk(team, baseRisk) {
   const wtLv = typeof getTeamHqLevel === 'function' ? getTeamHqLevel(team, 'windTunnel') : 5;
-  const delta = (6 - wtLv) * 0.015;
-  return Number(Math.max(0.03, Math.min(0.35, Number(baseRisk ?? 0.10) + delta)).toFixed(3));
+  const wtDelta = (6 - wtLv) * 0.015;
+  const haRating = team ? (getTeamStaffMember(team, 'headAero').rating ?? 80) : 80;
+  const aeroCorrDelta = (80 - haRating) * 0.0045;
+  return Number(Math.max(0.02, Math.min(0.35, Number(baseRisk ?? 0.10) + wtDelta + aeroCorrDelta)).toFixed(3));
 }
 
 function getRndTargetQuote(tierKey, targetCar = 'both', area = 'aero') {
@@ -2520,6 +2672,155 @@ function applyWinterMoraleReset() {
   (gameState.freeAgents || []).forEach(resetOne);
 }
 
+function getTeamCurrentConstructorsPos(teamId = null) {
+  if (!gameState || !Array.isArray(gameState.teams)) return 6;
+  const targetId = teamId || gameState.userTeamId;
+  const sorted = [...gameState.teams].sort((a, b) => (b.points || 0) - (a.points || 0) || (b.wins || 0) - (a.wins || 0) || (a.objective || 6) - (b.objective || 6));
+  const idx = sorted.findIndex(t => t.id === targetId);
+  return idx >= 0 ? idx + 1 : 11;
+}
+
+function evaluateBoardConfidencePostGp(classification, track) {
+  if (!gameState) return;
+  ensureMarketAndAiDefaults();
+  const userTeam = getUserTeam();
+  if (!userTeam) return;
+
+  const curPos = getTeamCurrentConstructorsPos(userTeam.id);
+  const objPos = Math.max(1, Math.min(11, Number(userTeam.objective || 6)));
+  const rankDiff = objPos - curPos; // positivo = sopra obiettivo
+
+  const userRows = (classification || []).filter(r => r.isUser);
+  const bestPos = userRows.reduce((best, r) => (typeof r.pos === 'number' && r.pos < best ? r.pos : best), 99);
+  const gpPts = userRows.reduce((s, r) => s + Number(r.pts || 0), 0);
+  const crashFaults = userRows.filter(r => r.accidentFault).length;
+
+  let delta = 0;
+  if (rankDiff >= 3) delta += 4;
+  else if (rankDiff >= 1) delta += 2;
+  else if (rankDiff === 0) delta += 1;
+  else if (rankDiff === -1) delta -= 1;
+  else if (rankDiff <= -2) delta -= 3;
+
+  if (bestPos === 1) delta += 3;
+  else if (bestPos <= 3 && objPos >= 4) delta += 2;
+  else if (gpPts === 0 && objPos <= 4) delta -= 2;
+
+  if (crashFaults >= 2) delta -= 3;
+  else if (crashFaults === 1) delta -= 1;
+
+  if ((userTeam.budget || 0) < 0) delta -= 4;
+
+  delta = Math.max(-7, Math.min(7, delta));
+  const prev = Number(gameState.boardConfidence ?? 68);
+  const next = Math.max(0, Math.min(100, Math.round(prev + delta)));
+  gameState.boardConfidence = next;
+
+  const note = rankDiff >= 1
+    ? `CdA soddisfatto: P${curPos} Costruttori (obiettivo P${objPos}) dopo ${track?.name || 'GP'}.`
+    : (rankDiff === 0
+      ? `CdA in linea: P${curPos} Costruttori come da obiettivo P${objPos}.`
+      : `CdA preoccupato: P${curPos} Costruttori rispetto all'obiettivo P${objPos}.`);
+  gameState.boardLastNote = note;
+  gameState.boardHistory.unshift({
+    season: gameState.season,
+    round: gameState.round,
+    delta,
+    confidence: next,
+    note
+  });
+  if (gameState.boardHistory.length > 25) gameState.boardHistory.length = 25;
+
+  if (prev >= 30 && next < 30) {
+    pushMediaQuote('Consiglio di Amministrazione', `ALLERTA CDA IN ${userTeam.short}: fiducia scesa al ${next}% — servono risultati per evitare l'esonero a fine stagione.`);
+  } else if (prev < 85 && next >= 85) {
+    pushMediaQuote('Consiglio di Amministrazione', `IL CDA APPLAUDE ${userTeam.short} (${next}%): dirigenza entusiasta della gestione di Team Principal!`);
+  }
+}
+
+function buildOffSeasonBoardOffers(userTmObj, userPos, finalConfidence) {
+  if (!gameState || !userTmObj) return { sacked: false, offers: [] };
+  const objPos = Math.max(1, Math.min(11, Number(userTmObj.objective || 6)));
+  const beatBy = objPos - userPos;
+  const others = (gameState.teams || []).filter(t => t.id !== userTmObj.id).map(t => ({
+    team: t,
+    carAvg: Number((((t.aero || 80) + (t.pu || 80) + (t.chassis || 80)) / 3).toFixed(1))
+  }));
+
+  // Caso Esonero: fiducia <= 22 e sotto obiettivo di almeno 2 posizioni
+  if (finalConfidence <= 22 && userPos > objPos + 1) {
+    const rescueCandidates = [...others]
+      .sort((a, b) => a.carAvg - b.carAvg)
+      .slice(0, 3);
+    return {
+      sacked: true,
+      offers: rescueCandidates.map(({ team, carAvg }) => ({
+        teamId: team.id,
+        teamName: team.name,
+        short: team.short,
+        color: team.color,
+        carAvg,
+        budget: Number((team.budget || 150).toFixed(1)),
+        objective: team.objective || 9,
+        prestige: team.prestige || 74,
+        isForcedRescue: true,
+        reason: `Offerta di rilancio dopo la separazione da ${userTmObj.short} (Obiettivo P${team.objective || 9}).`
+      }))
+    };
+  }
+
+  // Caso Promozione / Offerte da Top o Midfield superiori
+  if (finalConfidence >= 74 || beatBy >= 2) {
+    const userCarAvg = ((userTmObj.aero || 80) + (userTmObj.pu || 80) + (userTmObj.chassis || 80)) / 3;
+    const attractive = [...others]
+      .filter(x => x.carAvg >= userCarAvg - 1.5 || (x.team.prestige || 75) > (userTmObj.prestige || 75))
+      .sort((a, b) => (b.team.prestige - a.team.prestige) || (b.carAvg - a.carAvg))
+      .slice(0, 2);
+    return {
+      sacked: false,
+      offers: attractive.map(({ team, carAvg }) => ({
+        teamId: team.id,
+        teamName: team.name,
+        short: team.short,
+        color: team.color,
+        carAvg,
+        budget: Number((team.budget || 180).toFixed(1)),
+        objective: team.objective || 4,
+        prestige: team.prestige || 82,
+        isForcedRescue: false,
+        reason: beatBy >= 2
+          ? `Colpiti dall'impresa con ${userTmObj.short} (P${userPos} vs obj P${objPos}): ti offrono la guida del team!`
+          : `Il paddock premia la tua gestione (${finalConfidence}% fiducia CdA): proposta ufficiale di cambio scuderia.`
+      }))
+    };
+  }
+
+  return { sacked: false, offers: [] };
+}
+
+function acceptOffSeasonTeamOffer(teamId) {
+  ensureMarketAndAiDefaults();
+  const target = (gameState.teams || []).find(t => t.id === teamId);
+  if (!target || target.id === gameState.userTeamId) return;
+  const prevTeam = getUserTeam();
+
+  gameState.userTeamId = target.id;
+  gameState.hqInspectTeamId = target.id;
+  gameState.capSpent = Number((target.capSpent || 0).toFixed(1));
+  const newDrivers = (gameState.drivers || []).filter(d => d.teamId === target.id);
+  gameState.trainingTargetDriverId = newDrivers[0]?.id || null;
+  gameState.boardConfidence = 66;
+  gameState.boardSacked = false;
+  gameState.offSeasonJobOffers = [];
+  gameState.boardLastNote = `Nuovo incarico alla guida di ${target.name} (Obiettivo P${target.objective || 6}).`;
+
+  pushMarketHistory('Team Principal', `Clamoroso cambio al muretto: lasci ${prevTeam?.name || 'il team'} e firmi con ${target.name}!`);
+  pushMediaQuote('Consiglio di Amministrazione', `UFFICIALE: ${target.name} annuncia il nuovo Team Principal in vista della stagione ${gameState.season + 1}!`);
+  showToast(`🏎️ Benvenuto in ${target.name}! Tutto lo storico carriera è stato mantenuto.`, 'success');
+  saveGame();
+  renderApp();
+}
+
 function openOffSeasonMarketWindow() {
   ensureMarketAndAiDefaults();
   const sortedTeams = [...gameState.teams].sort((a, b) => (b.points || 0) - (a.points || 0) || (b.wins || 0) - (a.wins || 0));
@@ -2529,6 +2830,7 @@ function openOffSeasonMarketWindow() {
   const champTeam = sortedTeams[0];
   const userPosIdx = sortedTeams.findIndex(t => t.id === gameState.userTeamId);
   const userTmObj = getUserTeam();
+  const userPos = userPosIdx >= 0 ? userPosIdx + 1 : 11;
 
   gameState.hallOfFame = gameState.hallOfFame || [];
   if (!gameState.hallOfFame.some(h => h.season === gameState.season)) {
@@ -2540,7 +2842,7 @@ function openOffSeasonMarketWindow() {
       championTeam: champTeam?.name || '-',
       championTeamPts: champTeam?.points || 0,
       userTeamName: userTmObj?.name || '-',
-      userPos: userPosIdx >= 0 ? userPosIdx + 1 : 11,
+      userPos,
       userPts: userTmObj?.points || 0
     });
   }
@@ -2556,6 +2858,34 @@ function openOffSeasonMarketWindow() {
       pushMediaQuote('Fine Stagione FOM', `Chiusa la stagione ${gameState.season} in P${idx + 1} Costruttori: premio FOM +€${prize.toFixed(1)}M, monte ingaggi -€${wages.toFixed(1)}M.`);
     }
   });
+
+  // Valutazione finale Sponsor & Consiglio di Amministrazione (CdA)
+  if (userTmObj) {
+    const objPos = Math.max(1, Math.min(11, Number(userTmObj.objective || 6)));
+    const beatBy = objPos - userPos;
+    if (beatBy >= 0) {
+      const boardBonus = Number(Math.min(12.0, 3.5 + beatBy * 1.6).toFixed(1));
+      userTmObj.budget = Number((userTmObj.budget + boardBonus).toFixed(1));
+      gameState.boardConfidence = Math.min(100, Math.round((gameState.boardConfidence ?? 68) + 8 + Math.min(8, beatBy * 2)));
+      if (beatBy >= 2) {
+        userTmObj.prestige = Math.min(98, (userTmObj.prestige || 76) + 3);
+      }
+      gameState.boardLastNote = `Obiettivo P${objPos} raggiunto (P${userPos}): Premio Sponsor & CdA +€${boardBonus.toFixed(1)}M!`;
+      pushMediaQuote('Consiglio di Amministrazione', `PREMIO OBIETTIVO ${userTmObj.short}: chiusa la stagione in P${userPos} (target P${objPos}) — +€${boardBonus.toFixed(1)}M extra in cassa!`);
+    } else {
+      gameState.boardConfidence = Math.max(0, Math.round((gameState.boardConfidence ?? 68) + beatBy * 5));
+      gameState.boardLastNote = `Obiettivo mancato: P${userPos} rispetto al target P${objPos}.`;
+      pushMediaQuote('Consiglio di Amministrazione', `DELUSIONE CDA ${userTmObj.short}: chiusa in P${userPos} contro obiettivo P${objPos} (fiducia al ${gameState.boardConfidence}%).`);
+    }
+    const boardOutcome = buildOffSeasonBoardOffers(userTmObj, userPos, gameState.boardConfidence);
+    gameState.boardSacked = !!boardOutcome.sacked;
+    gameState.offSeasonJobOffers = boardOutcome.offers || [];
+    if (gameState.boardSacked) {
+      pushMediaQuote('Consiglio di Amministrazione', `ESONERO IN ${userTmObj.short}: il CdA interrompe il rapporto dopo una stagione sotto le attese. Scegli una nuova scuderia per proseguire!`);
+    } else if (gameState.offSeasonJobOffers.length > 0) {
+      pushMediaQuote('Mercato Team Principal', `Altre scuderie (${gameState.offSeasonJobOffers.map(o => o.short).join(', ')}) bussano alla tua porta per la prossima stagione!`);
+    }
+  }
 
   gameState.archivedSeasonReports = gameState.archivedSeasonReports || {};
   if (typeof buildTelemetryBalanceReportText === 'function') {
@@ -2615,14 +2945,14 @@ function openOffSeasonMarketWindow() {
     sortedTeamIds: sortedTeams.map(t => t.id)
   };
   gameState.isRaceWeekendActive = false;
-  gameState.activeTab = 'market';
+  gameState.activeTab = gameState.boardSacked || (gameState.offSeasonJobOffers?.length > 0) ? 'hub' : 'market';
 
   pushMediaQuote('Mercato Invernale', `Aperta la Finestra Trasferimenti Invernale (21 giorni fino al ${formatCareerDateIT(endDate)}): reset morale verso il 65% e trattative aperte!`);
-  showToast(`❄️ Finestra Mercato Invernale aperta (21 giorni)!`, 'success');
+  showToast(gameState.boardSacked ? '⚠️ Esonerato dal CdA: scegli una nuova scuderia nell\'Hub!' : `❄️ Finestra Mercato Invernale aperta (21 giorni)!`, gameState.boardSacked ? 'danger' : 'success');
   saveGame();
 
   const userDeal = officialDeals.find(d => d.toTeam?.id === gameState.userTeamId) || officialDeals[0];
-  if (userDeal) {
+  if (userDeal && !gameState.boardSacked) {
     triggerDealAnnouncementModal({
       badge: 'PRE-ACCORDO UFFICIALE',
       isPreAgreement: false,
@@ -2648,6 +2978,12 @@ function openOffSeasonMarketWindow() {
 
 function startNewSeasonAfterOffSeason(silent = false) {
   ensureMarketAndAiDefaults();
+  if (!silent && gameState.boardSacked && (gameState.offSeasonJobOffers || []).length > 0) {
+    gameState.activeTab = 'hub';
+    showToast('⚠️ Devi prima accettare una delle nuove scuderie proposte nell\'Hub!', 'danger');
+    renderApp();
+    return;
+  }
   const os = gameState.offSeasonMarket;
   const sortedTeams = (os?.sortedTeamIds || []).map(id => getTeam(id)).filter(Boolean);
   const fallbackSorted = sortedTeams.length === gameState.teams.length
@@ -2691,6 +3027,11 @@ function startNewSeasonAfterOffSeason(silent = false) {
 
   processOffSeasonRegulations(fallbackSorted);
   gameState.offSeasonMarket = null;
+  gameState.offSeasonJobOffers = [];
+  gameState.boardSacked = false;
+  if (gameState.careerRecords?.teammateH2H) {
+    gameState.careerRecords.teammateH2H.season = {};
+  }
   gameState.season = nextSeasonNum;
   gameState.round = 1;
   gameState.currentDate = toIsoDateUTC(feb22);

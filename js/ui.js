@@ -289,6 +289,60 @@ function renderHubView() {
         `}
 
         ${(() => {
+          const conf = Math.round(Number(gameState.boardConfidence ?? 68));
+          const confMeta = typeof getBoardConfidenceMeta === 'function'
+            ? getBoardConfidenceMeta(conf)
+            : { label: 'Stabile', color: 'text-sky-300', barColor: 'bg-sky-400', badge: 'bg-sky-500/20 border-sky-400/50 text-sky-200' };
+          const objPos = Math.max(1, Math.min(11, Number(team.objective || 6)));
+          const curPos = typeof getTeamCurrentConstructorsPos === 'function' ? getTeamCurrentConstructorsPos(team.id) : objPos;
+          const posGood = curPos <= objPos;
+          const offers = Array.isArray(gameState.offSeasonJobOffers) ? gameState.offSeasonJobOffers : [];
+          return `
+            <div class="bg-f1card border ${conf <= 25 || gameState.boardSacked ? 'border-red-500/70' : 'border-f1border'} rounded-2xl p-4 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Consiglio di Amministrazione & Sponsor</div>
+                  <div class="text-xs font-extrabold text-white">Fiducia CdA · Obiettivo Costruttori <span class="text-amber-300 font-mono-num">P${objPos}</span></div>
+                </div>
+                <span class="px-2 py-0.5 rounded-lg border text-[10px] font-mono-num font-black ${confMeta.badgeBg || 'bg-sky-500/20 border-sky-400/50 text-sky-200'}">${conf}% · ${confMeta.label}</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div class="h-full transition-all ${confMeta.barColor}" style="width:${conf}%"></div>
+              </div>
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="text-slate-400 truncate pr-2">${gameState.boardLastNote || 'Stagione regolare: mantieni i risultati in linea con il budget.'}</span>
+                <span class="font-mono-num font-extrabold shrink-0 ${posGood ? 'text-emerald-400' : 'text-amber-300'}">Attuale: P${curPos}</span>
+              </div>
+
+              ${isOffSeason && offers.length > 0 ? `
+                <div class="pt-2.5 mt-1 border-t border-f1border/70 space-y-2">
+                  <div class="text-[11px] font-black uppercase tracking-wider ${gameState.boardSacked ? 'text-red-400' : 'text-emerald-300'}">
+                    ${gameState.boardSacked ? '⚠️ Esonero dal CdA — Scegli una nuova scuderia per il ' + (gameState.season + 1) : '💼 Offerte di Cambio Scuderia (' + (gameState.season + 1) + ')'}
+                  </div>
+                  <div class="space-y-1.5">
+                    ${offers.map(o => `
+                      <div class="bg-f1bg border ${gameState.boardSacked ? 'border-amber-500/50' : 'border-emerald-500/35'} rounded-xl p-2.5 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="text-xs font-extrabold text-white flex items-center gap-1.5">
+                            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${o.color}"></span>
+                            <span class="truncate">${o.teamName}</span>
+                            <span class="text-[10px] font-mono-num text-sky-300 shrink-0">Auto ${o.carAvg} · Obj P${o.objective}</span>
+                          </div>
+                          <div class="text-[10px] text-slate-400 truncate">${o.reason} (Cassa €${o.budget}M)</div>
+                        </div>
+                        <button type="button" onclick="acceptOffSeasonTeamOffer('${o.teamId}')" class="px-2.5 py-1.5 rounded-lg ${gameState.boardSacked ? 'bg-amber-500 hover:bg-amber-400 text-slate-950' : 'bg-emerald-600 hover:bg-emerald-500 text-white'} text-[10px] font-extrabold shrink-0">
+                          Firma (${o.short})
+                        </button>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          `;
+        })()}
+
+        ${(() => {
           const activityDoneToday = typeof hasUsedDailyActivity === 'function' && hasUsedDailyActivity();
           const btnDisabled = activityDoneToday ? 'disabled' : '';
           const btnCls = activityDoneToday
@@ -414,9 +468,27 @@ function renderHubView() {
 
       <div class="lg:col-span-6 space-y-3.5">
         <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
             <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Piloti, Fatica & Gerarchia</h3>
-            ${userDrivers.length === 2 ? `<span class="text-[10px] font-mono-num text-amber-300">Rivalita Box: ${mateRiv}/100</span>` : ''}
+            <div class="flex items-center gap-2 text-[10px] font-mono-num">
+              ${(() => {
+                if (userDrivers.length !== 2) return '';
+                const dA = userDrivers[0];
+                const dB = userDrivers[1];
+                const h2h = gameState.careerRecords?.teammateH2H?.season?.[team.id];
+                let qA = 0; let qB = 0; let rA = 0; let rB = 0;
+                if (h2h) {
+                  qA = h2h.d1Id === dA.id ? (h2h.quali1 || 0) : (h2h.quali2 || 0);
+                  qB = h2h.d1Id === dB.id ? (h2h.quali1 || 0) : (h2h.quali2 || 0);
+                  rA = h2h.d1Id === dA.id ? (h2h.race1 || 0) : (h2h.race2 || 0);
+                  rB = h2h.d1Id === dB.id ? (h2h.race1 || 0) : (h2h.race2 || 0);
+                }
+                const h2hHtml = h2h
+                  ? `<span class="px-2 py-0.5 rounded bg-f1bg border border-f1border text-sky-300">1v1 ${dA.code}-${dB.code}: Q ${qA}–${qB} · G ${rA}–${rB}</span>`
+                  : '';
+                return `${h2hHtml}<span class="text-amber-300">Rivalita Box: ${mateRiv}/100</span>`;
+              })()}
+            </div>
           </div>
 
           ${userDrivers.length === 2 ? `
@@ -649,6 +721,54 @@ function renderRndView() {
             </button>
           </div>
         </div>
+
+        ${(() => {
+          const headAero = typeof getTeamStaffMember === 'function' ? getTeamStaffMember(team, 'headAero') : { name: 'Capo Aero', rating: 80, specialty: 'R&D' };
+          const raceEng = typeof getTeamStaffMember === 'function' ? getTeamStaffMember(team, 'raceEngineer') : { name: 'Ing. Pista', rating: 80, specialty: 'Setup' };
+          const staffList = [
+            { role: 'headAero', meta: (typeof STAFF_ROLES !== 'undefined' && STAFF_ROLES.headAero) ? STAFF_ROLES.headAero : { icon: '🛫', label: 'Capo Aerodinamico' }, member: headAero },
+            { role: 'raceEngineer', meta: (typeof STAFF_ROLES !== 'undefined' && STAFF_ROLES.raceEngineer) ? STAFF_ROLES.raceEngineer : { icon: '🎧', label: 'Ingegnere di Pista' }, member: raceEng }
+          ];
+          return `
+            <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold uppercase tracking-wider text-slate-300">👔 Staff Tecnico Chiave</span>
+                <span class="text-[10px] text-slate-400">Impatta R&D & Setup</span>
+              </div>
+              <div class="space-y-2">
+                ${staffList.map(({ role, meta, member }) => {
+                  const quote = typeof getStaffUpgradeQuote === 'function' ? getStaffUpgradeQuote(member) : { maxed: false, cost: 4.0, target: member.rating + 2 };
+                  const bonusTxt = role === 'headAero'
+                    ? `${member.rating >= 80 ? '-' : '+'}${Math.abs(Math.round((member.rating - 80) * 0.25))} gg sviluppo · -${Math.max(0, Math.round((member.rating - 76) * 0.6))}% corr.`
+                    : `Base Sim/FP1 ${member.rating >= 80 ? '+' : ''}${Math.round((member.rating - 80) * 0.55)}% confidenza`;
+                  return `
+                    <div class="bg-f1bg border border-f1border/70 rounded-xl p-2.5 space-y-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="text-[10px] font-bold uppercase text-sky-300">${meta.icon} ${meta.label}</div>
+                          <div class="text-xs font-extrabold text-white truncate">${member.name}</div>
+                          <div class="text-[10px] text-slate-400 truncate">${member.specialty || 'Specialista F1'} · <span class="text-emerald-400">${bonusTxt}</span></div>
+                        </div>
+                        <div class="text-right font-mono-num shrink-0">
+                          <div class="text-[9px] text-slate-400">SKILL</div>
+                          <div class="text-base font-black text-amber-300">${member.rating}<span class="text-[10px] text-slate-500">/99</span></div>
+                        </div>
+                      </div>
+                      <div class="grid grid-cols-2 gap-1.5">
+                        <button type="button" ${quote.maxed ? 'disabled' : ''} onclick="upgradeTeamStaff('${role}')" class="py-1.5 px-2 rounded-lg text-[10px] font-extrabold border ${quote.maxed ? 'bg-slate-900 border-f1border text-slate-500 cursor-not-allowed' : 'bg-f1card hover:bg-slate-800 border-amber-500/40 text-amber-300'}">
+                          ${quote.maxed ? 'MAX (96)' : `Potenzia +2 (-€${quote.cost}M)`}
+                        </button>
+                        <button type="button" onclick="openStaffMarketModal('${role}')" class="py-1.5 px-2 rounded-lg text-[10px] font-extrabold bg-sky-700/80 hover:bg-sky-600 text-white">
+                          Cambia dal Mercato
+                        </button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          `;
+        })()}
       </div>
 
       <div class="lg:col-span-7 space-y-3.5">
@@ -1464,6 +1584,119 @@ function renderStandingsView() {
           </div>
         `}
       </div>
+
+      ${(() => {
+        const cr = gameState.careerRecords || { drivers: {}, teams: {}, bestComebacks: [], teammateH2H: { season: {}, allTimePairs: {} } };
+        const topDrivers = Object.values(cr.drivers || {})
+          .filter(d => (d.races || 0) > 0 || (d.wins || 0) > 0 || (d.poles || 0) > 0 || (d.podiums || 0) > 0 || (d.points || 0) > 0)
+          .sort((a, b) => (b.wins - a.wins) || (b.poles - a.poles) || (b.podiums - a.podiums) || (b.points - a.points))
+          .slice(0, 6);
+        const topTeams = Object.values(cr.teams || {})
+          .filter(t => (t.races || 0) > 0 || (t.wins || 0) > 0 || (t.poles || 0) > 0 || (t.podiums || 0) > 0 || (t.points || 0) > 0)
+          .sort((a, b) => (b.wins - a.wins) || (b.poles - a.poles) || (b.podiums - a.podiums) || (b.points - a.points))
+          .slice(0, 6);
+        const comebacks = Array.isArray(cr.bestComebacks) ? cr.bestComebacks.slice(0, 5) : [];
+
+        const seasonPairs = [];
+        (gameState.teams || []).forEach(tm => {
+          const tDrvs = (gameState.drivers || []).filter(d => d.teamId === tm.id);
+          if (tDrvs.length >= 2) {
+            const dA = tDrvs[0];
+            const dB = tDrvs[1];
+            const rec = cr.teammateH2H?.season?.[tm.id];
+            const qA = rec ? (rec.d1Id === dA.id ? (rec.quali1 || 0) : (rec.quali2 || 0)) : 0;
+            const qB = rec ? (rec.d1Id === dB.id ? (rec.quali1 || 0) : (rec.quali2 || 0)) : 0;
+            const rA = rec ? (rec.d1Id === dA.id ? (rec.race1 || 0) : (rec.race2 || 0)) : 0;
+            const rB = rec ? (rec.d1Id === dB.id ? (rec.race1 || 0) : (rec.race2 || 0)) : 0;
+            seasonPairs.push({ team: tm, dA, dB, qA, qB, rA, rB });
+          }
+        });
+        const allTimePairs = Object.values(cr.teammateH2H?.allTimePairs || {})
+          .filter(p => ((p.qualiA || 0) + (p.qualiB || 0) + (p.raceA || 0) + (p.raceB || 0)) > 0)
+          .sort((a, b) => ((b.qualiA || 0) + (b.qualiB || 0) + (b.raceA || 0) + (b.raceB || 0)) - ((a.qualiA || 0) + (a.qualiB || 0) + (a.raceA || 0) + (a.raceB || 0)))
+          .slice(0, 8);
+
+        return `
+          <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-black uppercase tracking-wider text-sky-300">📊 Storico Carriera & Record All-Time</h2>
+              <span class="text-[10px] text-slate-400">Multi-stagione · Pole, Vittorie, Podi & Rimonte</span>
+            </div>
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+              <div class="bg-f1bg rounded-xl border border-f1border/70 p-3 space-y-1.5">
+                <div class="text-[11px] font-black uppercase text-amber-300">Record Piloti All-Time</div>
+                ${topDrivers.length === 0 ? `<div class="text-[11px] text-slate-500">Completa il primo GP per avviare le statistiche All-Time.</div>` : topDrivers.map((r, i) => `
+                  <button type="button" onclick="openDriverModal('${r.id}')" class="w-full flex items-center justify-between text-[11px] py-1 px-2 rounded-lg hover:bg-slate-800/70 transition text-left">
+                    <span class="truncate font-bold text-white">${i + 1}. ${r.name}</span>
+                    <span class="font-mono-num text-[10px] text-slate-300 shrink-0">${r.wins}V · ${r.poles}P · ${r.podiums}Pod · <strong class="text-amber-300">${r.points}pt</strong></span>
+                  </button>
+                `).join('')}
+              </div>
+              <div class="bg-f1bg rounded-xl border border-f1border/70 p-3 space-y-1.5">
+                <div class="text-[11px] font-black uppercase text-emerald-300">Record Scuderie All-Time</div>
+                ${topTeams.length === 0 ? `<div class="text-[11px] text-slate-500">Statistiche scuderie disponibili dopo il primo GP.</div>` : topTeams.map((t, i) => `
+                  <div class="flex items-center justify-between text-[11px] py-1 px-2 rounded-lg">
+                    <span class="truncate font-bold text-white inline-flex items-center gap-1.5">
+                      <span class="w-2 h-2 rounded-full shrink-0" style="background:${t.color || '#94a3b8'}"></span>
+                      ${i + 1}. ${t.short || t.name}
+                    </span>
+                    <span class="font-mono-num text-[10px] text-slate-300 shrink-0">${t.wins}V · ${t.poles}P · ${t.podiums}Pod · <strong class="text-emerald-300">${t.points}pt</strong></span>
+                  </div>
+                `).join('')}
+              </div>
+              <div class="bg-f1bg rounded-xl border border-f1border/70 p-3 space-y-1.5">
+                <div class="text-[11px] font-black uppercase text-purple-300">Migliori Rimonte in Gara</div>
+                ${comebacks.length === 0 ? `<div class="text-[11px] text-slate-500">Nessuna rimonta registrata finora.</div>` : comebacks.map((cb, i) => `
+                  <div class="flex items-center justify-between text-[11px] py-1 px-2 rounded-lg">
+                    <div class="min-w-0">
+                      <div class="font-bold text-white truncate">${i + 1}. ${cb.code || cb.name} <span class="text-slate-400 font-normal">(${cb.gpName} ${cb.season})</span></div>
+                      <div class="text-[10px] font-mono-num text-slate-400">Griglia P${cb.fromGrid} → Arrivo P${cb.toPos}</div>
+                    </div>
+                    <span class="font-mono-num font-black text-purple-300 shrink-0">+${cb.gain} pos</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="bg-f1card border border-f1border rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-black uppercase tracking-wider text-amber-300">⚔️ Confronti 1v1 Compagni di Squadra</h2>
+              <span class="text-[10px] text-slate-400">Qualifica & Gara · Stagione ${gameState.season} + Storico</span>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+              ${seasonPairs.map(sp => `
+                <div class="bg-f1bg px-3 py-2 rounded-xl border ${sp.team.id === gameState.userTeamId ? 'border-f1red/70' : 'border-f1border/60'} text-xs flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-[10px] font-bold flex items-center gap-1.5" style="color:${sp.team.color}">
+                      <span class="w-2 h-2 rounded-full" style="background:${sp.team.color}"></span>
+                      <span class="truncate">${sp.team.short}</span>
+                    </div>
+                    <div class="font-extrabold text-white truncate">${sp.dA.code} vs ${sp.dB.code}</div>
+                  </div>
+                  <div class="text-right font-mono-num text-[10px] shrink-0">
+                    <div class="text-sky-300 font-bold">Qualifica ${sp.qA}–${sp.qB}</div>
+                    <div class="text-emerald-300 font-bold">Gara ${sp.rA}–${sp.rB}</div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+            ${allTimePairs.length > 0 ? `
+              <div class="pt-2 border-t border-f1border/60 space-y-1.5">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Archivio Rivalità Storiche All-Time (tra tutte le stagioni)</div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5">
+                  ${allTimePairs.map(ap => `
+                    <div class="bg-f1bg/70 px-2.5 py-1.5 rounded-lg border border-f1border/50 text-[10px] font-mono-num flex items-center justify-between gap-1">
+                      <span class="font-extrabold text-slate-200 truncate">${ap.codeA || ap.nameA}–${ap.codeB || ap.nameB}</span>
+                      <span class="text-slate-400 shrink-0">Q ${ap.qualiA || 0}-${ap.qualiB || 0} · G ${ap.raceA || 0}-${ap.raceB || 0}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      })()}
     </div>
   `;
 }
@@ -1809,6 +2042,161 @@ function renderFpPhase(w, track, uDrivers) {
 // =========================================================
 // QUALIFICHE Q1/Q2/Q3 E QUALIFICHE SPRINT SQ1/SQ2/SQ3 LIVE
 // =========================================================
+function renderQualiEliminationRiskBannerHtml(q, stages, activeDrivers) {
+  if (!q || !Array.isArray(stages) || !Array.isArray(activeDrivers)) return '';
+  const stageObj = stages[q.stageIndex] || stages[0];
+  const hasCutoff = q.stageIndex < stages.length - 1;
+  if (!hasCutoff || q.stageFinished) return '';
+
+  const isLastTwoMins = q.timeLeftSec <= 120;
+  const userParticipants = (q.participants || []).filter(p => p.isUser);
+  if (!userParticipants.length) return '';
+
+  const cutoffLap = activeDrivers[stageObj.advanceCount - 1]?.bestLapSec;
+  const bubbleOutLap = activeDrivers[stageObj.advanceCount]?.bestLapSec;
+  const hasValidCutoff = typeof cutoffLap === 'number' && cutoffLap < 900;
+  const hasValidBubbleOut = typeof bubbleOutLap === 'number' && bubbleOutLap < 900;
+
+  // Non mostrare il banner d'allarme prima degli ultimi 2 minuti a meno che entrambi o uno sia già fuori/a rischio negli ultimi 2 min:
+  // Negli ultimi 2 minuti entra sempre in modalità "A RISCHIO ELIMINAZIONE" con barra per entrambi i piloti.
+  if (!isLastTwoMins) return '';
+
+  const mins = Math.floor(q.timeLeftSec / 60);
+  const secs = Math.floor(q.timeLeftSec % 60);
+  const clockStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  const rowsHtml = userParticipants.map(up => {
+    if (up.eliminatedIn) {
+      return `
+        <div class="bg-f1bg/80 border border-slate-700/70 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 opacity-65">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="font-mono-num text-[11px] font-black text-slate-400">OUT</span>
+            <span class="text-xs font-extrabold text-slate-300 truncate">${up.name} (${up.code})</span>
+          </div>
+          <span class="text-[10px] font-bold text-slate-400">Eliminato in ${up.eliminatedIn}</span>
+        </div>
+      `;
+    }
+
+    const posIdx = activeDrivers.findIndex(x => x.driverId === up.driverId);
+    const pos = posIdx >= 0 ? posIdx + 1 : activeDrivers.length;
+    const isSafe = pos <= stageObj.advanceCount;
+    const spotsBuffer = stageObj.advanceCount - pos; // 0 = esattamente sulla soglia P16/P10, <0 = fuori
+
+    // Rivali dietro al pilota attualmente in pista (potenziali miglioramenti)
+    const activeThreats = activeDrivers.filter((r, idx) =>
+      r.driverId !== up.driverId &&
+      idx > posIdx &&
+      (r.status === 'hotlap' || r.status === 'outlap')
+    ).length;
+
+    let marginSec = null;
+    let marginLabel = '';
+    if (!isSafe) {
+      if (up.bestLapSec >= 900) {
+        marginLabel = 'Senza tempo cronometrato';
+      } else if (hasValidCutoff) {
+        marginSec = up.bestLapSec - cutoffLap;
+        marginLabel = `+${marginSec.toFixed(3)}s da P${stageObj.advanceCount}`;
+      } else {
+        marginLabel = `Fuori Top ${stageObj.advanceCount}`;
+      }
+    } else {
+      if (hasValidBubbleOut && up.bestLapSec < 900) {
+        marginSec = bubbleOutLap - up.bestLapSec;
+        marginLabel = `Margine -${marginSec.toFixed(3)}s su P${stageObj.advanceCount + 1}`;
+      } else if (up.bestLapSec < 900) {
+        marginLabel = `In Top ${stageObj.advanceCount} (rivali senza tempo)`;
+      } else {
+        marginLabel = 'Tempo non ancora registrato';
+      }
+    }
+
+    let riskPct = 15;
+    let statusBadge = 'ZONA SICURA';
+    let barColor = 'bg-emerald-500';
+    let borderColor = 'border-emerald-500/40';
+    let textColor = 'text-emerald-300';
+
+    if (!isSafe) {
+      riskPct = up.status === 'pit' && q.timeLeftSec < 95 ? 100 : (up.status === 'hotlap' ? 84 : 94);
+      statusBadge = up.status === 'hotlap' ? 'IN GIRO PER SALVARSI' : (up.status === 'pit' ? 'ELIMINATO · AI BOX!' : 'ELIMINATO ORA');
+      barColor = 'bg-red-500';
+      borderColor = 'border-red-500/70';
+      textColor = 'text-red-300';
+    } else if (spotsBuffer === 0 || (marginSec !== null && marginSec < 0.18)) {
+      riskPct = Math.min(92, 68 + activeThreats * 6 + (spotsBuffer === 0 ? 10 : 0));
+      statusBadge = 'RISCHIO CRITICO';
+      barColor = 'bg-orange-500';
+      borderColor = 'border-orange-500/70';
+      textColor = 'text-orange-300';
+    } else if (spotsBuffer <= 2 || (marginSec !== null && marginSec < 0.45)) {
+      riskPct = Math.min(74, 46 + activeThreats * 5 + (2 - Math.min(2, spotsBuffer)) * 6);
+      statusBadge = 'A RISCHIO TAGLIO';
+      barColor = 'bg-amber-400';
+      borderColor = 'border-amber-400/60';
+      textColor = 'text-amber-300';
+    } else if (spotsBuffer <= 4 && activeThreats >= 3) {
+      riskPct = Math.min(48, 28 + activeThreats * 4);
+      statusBadge = 'ATTENZIONE TRAFFICO';
+      barColor = 'bg-amber-300';
+      borderColor = 'border-amber-400/40';
+      textColor = 'text-amber-200';
+    } else {
+      riskPct = Math.max(8, 22 - Math.min(14, spotsBuffer * 2) + activeThreats * 2);
+      statusBadge = 'ZONA SICURA';
+      barColor = 'bg-emerald-500';
+      borderColor = 'border-emerald-500/40';
+      textColor = 'text-emerald-300';
+    }
+
+    const trackStateText = up.status === 'hotlap'
+      ? '🔥 Hotlap'
+      : (up.status === 'outlap'
+        ? '🛞 Outlap'
+        : (up.status === 'inlap' ? '↩️ Inlap' : '🔧 AI BOX'));
+
+    const pitUrgentHint = up.status === 'pit' && riskPct >= 48
+      ? (q.timeLeftSec >= 75 ? ' · Uscire ora per ultimo tentativo!' : ' · Tempo quasi scaduto!')
+      : '';
+
+    return `
+      <div class="bg-f1bg/90 border ${borderColor} rounded-xl px-2.5 py-2 space-y-1.5">
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="font-mono-num font-black ${textColor} shrink-0">P${pos}</span>
+            <span class="font-extrabold text-white truncate">${up.code}</span>
+            <span class="text-[10px] font-bold text-slate-400 shrink-0">${trackStateText}</span>
+          </div>
+          <span class="font-mono-num text-[10px] font-black ${textColor} shrink-0">${statusBadge} (${riskPct}%)</span>
+        </div>
+        <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden border border-slate-700/70">
+          <div class="h-full ${barColor} transition-all duration-200" style="width:${riskPct}%"></div>
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[10px] font-mono-num">
+          <span class="${isSafe ? 'text-slate-300' : 'text-red-300 font-bold'} truncate">${marginLabel}${pitUrgentHint}</span>
+          <span class="text-slate-400 shrink-0">${activeThreats > 0 ? `⚡ ${activeThreats} rival${activeThreats === 1 ? 'e' : 'i'} in pista` : 'Pista calma'}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="bg-gradient-to-r from-red-950/55 via-amber-950/35 to-f1card border border-red-500/60 rounded-2xl p-3 space-y-2 shadow-lg">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <span class="text-xs">🚨</span>
+          <span class="text-[11px] font-black uppercase tracking-wider text-red-200">Ultimi 2 Minuti · Rischio Eliminazione ${q.stageLabel}</span>
+        </div>
+        <span class="font-mono-num text-xs font-black text-red-300">⏱️ ${clockStr}</span>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-1.5">
+        ${rowsHtml}
+      </div>
+    </div>
+  `;
+}
+
 function renderLiveQualiPhase(w, track, isSprint = false) {
   const q = isSprint ? w.sprintQuali : w.quali;
   const stages = isSprint ? SPRINT_QUALI_STAGES : QUALI_STAGES;
@@ -1822,6 +2210,7 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
   const hasCutoff = q.stageIndex < stages.length - 1;
   const cutoffLap = hasCutoff ? activeDrivers[stageObj.advanceCount - 1]?.bestLapSec : null;
   const bubbleOutLap = hasCutoff ? activeDrivers[stageObj.advanceCount]?.bestLapSec : null;
+  const isUrgentWindow = hasCutoff && !q.stageFinished && q.timeLeftSec <= 120;
 
   const grip = Math.round(q.trackGrip ?? (q.isWet ? 45 : 65));
   const gripPenaltySec = (((100 - grip) / 100) * 1.45).toFixed(2);
@@ -1839,6 +2228,7 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
 
   const mobileTab = w.liveMobileTab === 'timing' ? 'timing' : 'pitwall';
   const leaderQuali = activeDrivers[0];
+  const riskBannerHtml = renderQualiEliminationRiskBannerHtml(q, stages, activeDrivers);
 
   return `
     <div class="lg:hidden bg-f1card border border-f1border rounded-2xl p-2 space-y-2 mb-3">
@@ -1868,6 +2258,7 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
             : `PROSEGUI A ${stages[q.stageIndex + 1]?.label} →`}
         </button>
       ` : ''}
+      <div id="quali-risk-banner-mobile">${riskBannerHtml}</div>
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
@@ -1879,7 +2270,7 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
               <span class="text-xs font-extrabold text-white ml-1.5">· ${q.isWet ? '🌧️ Bagnato' : '☀️ Asciutto'}</span>
               ${q.isSprint && !q.isWet && stageObj.mandatoryDryTyre ? `<span class="ml-1.5 inline-flex items-center gap-1 text-[10px] font-mono-num text-amber-300 font-bold">· Gomma Obbl. ${getTyreBadgeHtml(stageObj.mandatoryDryTyre, 'xs')}</span>` : ''}
             </div>
-            <div id="quali-clock" class="font-mono-num text-base font-black text-amber-300">⏱️ ${clockStr}</div>
+            <div id="quali-clock" class="font-mono-num text-base font-black ${isUrgentWindow ? 'text-red-400 animate-pulse' : 'text-amber-300'}">⏱️ ${clockStr}</div>
           </div>
 
           <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/80 space-y-1">
@@ -1926,6 +2317,8 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
             ` : ''}
           </button>
         </div>
+
+        <div id="quali-risk-banner" class="hidden lg:block">${riskBannerHtml}</div>
 
         ${q.stageFinished ? `
           <button onclick="advanceToNextQualiStage()" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-black text-xs text-white shadow-lg">
@@ -2009,27 +2402,66 @@ function renderLiveQualiPhase(w, track, isSprint = false) {
       <div class="lg:col-span-5 bg-f1card border border-f1border rounded-2xl p-3 space-y-1 ${mobileTab === 'timing' ? 'block' : 'hidden lg:block'}">
         <div class="flex justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400 pb-1">
           <span>Classifica ${q.stageLabel}</span>
-          <span>Taglio Top ${stageObj.advanceCount}${cutoffLap && cutoffLap < 900 ? ` · ${formatLapTime(cutoffLap)}` : ''}</span>
+          <span>${hasCutoff ? `Taglio Top ${stageObj.advanceCount}${cutoffLap && cutoffLap < 900 ? ` · ${formatLapTime(cutoffLap)}` : ''}` : 'Pole Position Shootout'}</span>
         </div>
         ${activeDrivers.map((p, idx) => {
-          const isCutoff = idx >= stageObj.advanceCount;
+          const isElimZone = hasCutoff && idx >= stageObj.advanceCount;
+          const isBubbleRow = hasCutoff && idx >= stageObj.advanceCount - 2 && idx < stageObj.advanceCount;
           const shownTyre = p.status !== 'pit'
             ? (p.tyre || (q.isWet ? 'I' : 'S'))
             : (p.bestLapTyre || p.tyre || (q.isWet ? 'I' : 'S'));
+
+          const rowBorderCls = p.isUser
+            ? 'border border-f1red/80 bg-f1red/10'
+            : (isElimZone
+              ? 'bg-red-950/20 border-l-2 border-l-red-500/70'
+              : (isBubbleRow ? 'bg-amber-950/15 border-l-2 border-l-amber-400/70' : 'bg-f1bg'));
+
+          let cutDeltaHtml = '';
+          if (hasCutoff && cutoffLap && cutoffLap < 900 && p.bestLapSec < 900) {
+            if (isElimZone) {
+              const d = p.bestLapSec - cutoffLap;
+              cutDeltaHtml = `<span class="text-[9px] text-red-400 font-bold">+${d.toFixed(2)}s</span>`;
+            } else if (isBubbleRow && bubbleOutLap && bubbleOutLap < 900) {
+              const m = bubbleOutLap - p.bestLapSec;
+              cutDeltaHtml = `<span class="text-[9px] text-emerald-400 font-bold">-${m.toFixed(2)}s</span>`;
+            }
+          }
+
+          const statusTag = p.status === 'hotlap'
+            ? '<span class="px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[9px] font-black">HOT</span>'
+            : (p.status === 'outlap'
+              ? '<span class="px-1 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[9px] font-bold">OUT</span>'
+              : (p.status === 'inlap'
+                ? '<span class="text-slate-400 text-[9px]">IN</span>'
+                : '<span class="text-slate-500 text-[9px]">BOX</span>'));
+
+          const showCutDividerAfter = hasCutoff && idx === stageObj.advanceCount - 1;
+          const bubbleGapText = hasCutoff && cutoffLap && cutoffLap < 900 && bubbleOutLap && bubbleOutLap < 900
+            ? `Bolla ${(bubbleOutLap - cutoffLap).toFixed(3)}s`
+            : `Top ${stageObj.advanceCount}`;
+
           return `
-            <div class="flex items-center justify-between gap-2 text-xs bg-f1bg px-2.5 py-1.5 rounded-lg ${p.isUser ? 'border border-f1red/70' : ''} ${isCutoff ? 'opacity-65' : ''}">
+            <div class="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg ${rowBorderCls} ${isElimZone && !p.isUser ? 'opacity-80' : ''}">
               <div class="flex items-center gap-2 min-w-0">
-                <span class="font-mono-num font-black w-5 shrink-0 ${isCutoff ? 'text-red-400' : 'text-slate-400'}">${idx + 1}</span>
+                <span class="font-mono-num font-black w-5 shrink-0 ${isElimZone ? 'text-red-400' : (isBubbleRow ? 'text-amber-300' : 'text-slate-400')}">${idx + 1}</span>
                 <span class="w-2 h-2 rounded-full shrink-0" style="background:${p.teamColor}"></span>
                 <span class="font-bold text-white truncate">${p.name}</span>
               </div>
               <div class="flex items-center gap-1.5 font-mono-num text-[11px] shrink-0">
                 ${p.isUser ? `<span id="quali-tower-sectors-${p.driverId}" class="inline-flex items-center gap-0.5 shrink-0">${typeof renderQualiTimingMiniSectorsHtml === 'function' ? renderQualiTimingMiniSectorsHtml(q, p) : ''}</span>` : ''}
-                <span class="text-slate-400">${p.status === 'pit' ? 'BOX' : 'PISTA'}</span>
+                ${cutDeltaHtml}
+                ${statusTag}
                 ${getTyreBadgeHtml(shownTyre, 'xs')}
-                <span class="text-sky-300 font-bold w-16 text-right">${formatLapTime(p.bestLapSec)}</span>
+                <span class="${isElimZone ? 'text-red-300' : 'text-sky-300'} font-bold w-16 text-right">${formatLapTime(p.bestLapSec)}</span>
               </div>
             </div>
+            ${showCutDividerAfter ? `
+              <div class="my-1.5 py-1 px-2.5 rounded-lg bg-gradient-to-r from-red-600/30 via-amber-500/20 to-red-600/30 border border-red-500/60 flex items-center justify-between gap-2 text-[10px] font-mono-num font-black">
+                <span class="text-red-200 uppercase tracking-wider">✂️ Taglio ${q.stageLabel} · Zona Eliminazione</span>
+                <span class="text-amber-200">${cutoffLap && cutoffLap < 900 ? `${formatLapTime(cutoffLap)} · ${bubbleGapText}` : bubbleGapText}</span>
+              </div>
+            ` : ''}
           `;
         }).join('')}
         <button type="button" onclick="setLiveMobileTab('pitwall', true)" class="lg:hidden w-full mt-2 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-f1border text-xs font-extrabold text-white">
@@ -2527,6 +2959,39 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
               </div>
             ` : ''}
           </button>
+
+          ${(() => {
+            const radios = Array.isArray(race.teamRadio) ? race.teamRadio : [];
+            const latestRadio = radios[0] || null;
+            const toneCls = latestRadio
+              ? (latestRadio.tone === 'rose' ? 'border-rose-500/60 bg-rose-950/20'
+                : (latestRadio.tone === 'amber' ? 'border-amber-500/60 bg-amber-950/20'
+                : (latestRadio.tone === 'emerald' ? 'border-emerald-500/60 bg-emerald-950/20'
+                : (latestRadio.tone === 'purple' ? 'border-purple-500/60 bg-purple-950/20'
+                : 'border-sky-500/50 bg-sky-950/20'))))
+              : 'border-f1border/70 bg-f1bg';
+            return `
+              <button type="button" onclick="toggleLiveTeamRadioLog()" class="w-full text-left px-2.5 py-2 rounded-xl border ${toneCls} transition">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="text-[10px] font-black uppercase tracking-wider text-sky-300 shrink-0">📻 TEAM RADIO</span>
+                    ${latestRadio ? `<span class="text-[10px] font-mono-num font-extrabold text-amber-300 shrink-0">G${latestRadio.lap} · ${latestRadio.senderLabel}</span>` : ''}
+                  </div>
+                  <span class="text-[10px] font-bold text-slate-400 shrink-0">${radios.length > 0 ? (race.radioExpanded ? '▲' : `Storico (${radios.length})`) : 'Standby'}</span>
+                </div>
+                <div class="text-[11px] font-semibold ${latestRadio ? 'text-white mt-0.5' : 'text-slate-500 mt-0.5'}">
+                  ${latestRadio ? `"${latestRadio.text}"` : 'Canale box attivo: riceverai comunicazioni su graining, pioggia e undercut.'}
+                </div>
+                ${race.radioExpanded && radios.length > 1 ? `
+                  <div class="mt-2 pt-1.5 border-t border-f1border/50 space-y-1 max-h-28 overflow-y-auto no-scrollbar">
+                    ${radios.slice(1, 6).map(r => `
+                      <div class="text-[10px] text-slate-300"><span class="font-mono-num font-bold text-sky-300">G${r.lap} ${r.senderLabel}:</span> "${r.text}"</div>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              </button>
+            `;
+          })()}
         </div>
 
         ${teamOrderHtml}
@@ -2549,6 +3014,14 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
               ? buildCarStintTimeline(uc, race)
               : [];
             const curPct = Math.min(100, Math.max(0, ((uc.distanceLaps || 0) / Math.max(1, totalLaps)) * 100));
+            const pitWin = !isSprint && typeof computeIdealPitWindowForCar === 'function'
+              ? computeIdealPitWindowForCar(uc, race, track)
+              : { active: false, label: '' };
+            const radarAlerts = typeof computeLiveUndercutRadar === 'function'
+              ? computeLiveUndercutRadar(uc, race, track)
+              : [];
+            const winStartPct = pitWin.active && !pitWin.toEnd ? Math.max(0, Math.min(97, ((pitWin.startLap || 1) / Math.max(1, totalLaps)) * 100)) : 0;
+            const winEndPct = pitWin.active && !pitWin.toEnd ? Math.max(winStartPct + 2.5, Math.min(100, ((pitWin.endLap || 2) / Math.max(1, totalLaps)) * 100)) : 0;
             const usedSoFar = [...(uc.completedStints || []).map(s => s.compound), uc.tyre];
             const compoundRule = !isSprint && typeof checkTwoCompoundRuleCompliance === 'function'
               ? checkTwoCompoundRuleCompliance(usedSoFar)
@@ -2611,6 +3084,11 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
                       `}
                     </div>
 
+                    <div class="flex items-center justify-between text-[10px] font-mono-num">
+                      <span class="text-slate-400">🎯 Finestra Pit Ideale:</span>
+                      <span id="car-pitwin-${uc.driverId}" class="font-bold ${pitWin.urgent || pitWin.overdue ? 'text-rose-300' : (pitWin.inWindow || pitWin.scBonus ? 'text-emerald-300' : 'text-sky-300')}">${pitWin.label || '-'}</span>
+                    </div>
+
                     <div class="relative w-full h-4 rounded-lg bg-slate-900 overflow-hidden flex border border-f1border/60">
                       ${stintsSegs.map(seg => {
                         const spanLaps = Math.max(1, seg.endLap - seg.startLap);
@@ -2623,10 +3101,28 @@ function renderLiveRacePhase(w, track, uDrivers, isSprint = false) {
                           </div>
                         `;
                       }).join('')}
+                      ${pitWin.active && !pitWin.toEnd ? `
+                        <div class="absolute top-0 bottom-0 border-x-2 border-emerald-300/90 bg-emerald-400/25 pointer-events-none" style="left:${winStartPct.toFixed(1)}%; width:${(winEndPct - winStartPct).toFixed(1)}%;" title="Finestra Pit Ideale (${pitWin.startLap}–${pitWin.endLap})"></div>
+                      ` : ''}
                       <div id="car-timeline-pos-${uc.driverId}" class="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_4px_#fff]" style="left:${curPct.toFixed(1)}%"></div>
                     </div>
                   </div>
                 ` : ''}
+
+                <div id="car-tactics-${uc.driverId}" class="flex flex-wrap items-center gap-1">
+                  ${radarAlerts.length
+                    ? radarAlerts.map(a => {
+                        const cls = a.tone === 'emerald'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : (a.tone === 'rose'
+                            ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                            : (a.tone === 'amber'
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                              : (a.tone === 'sky' ? 'bg-sky-500/15 border-sky-500/40 text-sky-300' : 'bg-slate-800/80 border-slate-700 text-slate-300')));
+                        return `<span class="px-2 py-0.5 rounded border text-[10px] font-bold ${cls}">${a.text}</span>`;
+                      }).join('')
+                    : `<span class="text-[10px] text-slate-500">Nessun rivale diretto entro ±3.0s</span>`}
+                </div>
 
                 <div class="grid grid-cols-3 gap-1.5">
                   <button onclick="setLiveCarPush('${uc.driverId}', 'conserve')" class="py-1.5 rounded-lg text-[10px] font-bold ${uc.pushMode === 'conserve' ? 'bg-sky-600 text-white' : 'bg-f1bg text-slate-400'}">Risparmio</button>
@@ -3116,6 +3612,85 @@ function renderActiveModal() {
               <div class="text-[9px] text-slate-400">FATICA</div>
               <div class="font-black text-sky-300">${drv.fatigue ?? 15}%</div>
             </div>
+          </div>
+
+          ${(() => {
+            const crDrv = gameState.careerRecords?.drivers?.[drv.id];
+            if (!crDrv) return '';
+            return `
+              <div class="bg-f1bg p-2.5 rounded-xl border border-f1border/70 space-y-1 text-[10px] font-mono-num">
+                <div class="text-slate-400 font-sans font-bold uppercase tracking-wider text-[9px]">Carriera All-Time</div>
+                <div class="grid grid-cols-5 gap-1 text-center">
+                  <div><span class="text-slate-400 block">Gare</span><strong class="text-white">${crDrv.races || 0}</strong></div>
+                  <div><span class="text-slate-400 block">Pole</span><strong class="text-sky-300">${crDrv.poles || 0}</strong></div>
+                  <div><span class="text-slate-400 block">Vittorie</span><strong class="text-amber-300">${crDrv.wins || 0}</strong></div>
+                  <div><span class="text-slate-400 block">Podi</span><strong class="text-emerald-400">${crDrv.podiums || 0}</strong></div>
+                  <div><span class="text-slate-400 block">Best</span><strong class="text-purple-300">${crDrv.bestFinish < 99 ? `P${crDrv.bestFinish}` : '-'}</strong></div>
+                </div>
+              </div>
+            `;
+          })()}
+        </div>
+      </div>
+    `;
+  }
+
+  if (uiModal.type === 'staff_market' && gameState) {
+    ensureMarketAndAiDefaults();
+    const role = uiModal.role === 'raceEngineer' ? 'raceEngineer' : 'headAero';
+    const roleMeta = (typeof STAFF_ROLES !== 'undefined' && STAFF_ROLES[role]) ? STAFF_ROLES[role] : { icon: '👔', label: role, desc: '' };
+    const uTeam = getUserTeam();
+    const curStaff = typeof getTeamStaffMember === 'function' ? getTeamStaffMember(uTeam, role) : { name: '-', rating: 80, specialty: '' };
+    const candidates = (gameState.staffMarket || [])
+      .filter(c => c.role === role)
+      .sort((a, b) => (b.rating || 80) - (a.rating || 80));
+
+    return `
+      <div class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeModal()">
+        <div class="bg-f1card border border-f1border rounded-2xl p-5 max-w-lg w-full space-y-3.5 shadow-2xl max-h-[85vh] flex flex-col" onclick="event.stopPropagation()">
+          <div class="flex items-start justify-between gap-2 shrink-0">
+            <div>
+              <span class="text-[10px] font-bold uppercase tracking-wider text-sky-300">Mercato Tecnici F1 · Budget Fuori Cap</span>
+              <h3 class="text-base font-extrabold text-white">${roleMeta.icon} ${roleMeta.label}</h3>
+              <div class="text-[11px] text-slate-400">${roleMeta.desc}</div>
+            </div>
+            <button type="button" onclick="closeModal()" class="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300 shrink-0">Chiudi</button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-1.5 bg-f1bg p-1 rounded-xl border border-f1border shrink-0">
+            <button type="button" onclick="openStaffMarketModal('headAero')" class="py-1.5 rounded-lg text-[11px] font-extrabold ${role === 'headAero' ? 'bg-f1red text-white' : 'text-slate-400'}">🛫 Capo Aerodinamico</button>
+            <button type="button" onclick="openStaffMarketModal('raceEngineer')" class="py-1.5 rounded-lg text-[11px] font-extrabold ${role === 'raceEngineer' ? 'bg-sky-600 text-white' : 'text-slate-400'}">🎧 Ingegnere di Pista</button>
+          </div>
+
+          <div class="bg-f1bg px-3 py-2 rounded-xl border border-f1border/70 flex items-center justify-between text-xs shrink-0">
+            <div>
+              <span class="text-slate-400 text-[10px] block">In carica ora in ${uTeam?.short || 'Team'}</span>
+              <strong class="text-white">${curStaff.name}</strong> <span class="text-slate-400 text-[10px]">· ${curStaff.specialty || ''}</span>
+            </div>
+            <span class="font-mono-num font-black text-amber-300">${curStaff.rating}/99</span>
+          </div>
+
+          <div class="space-y-2 overflow-y-auto no-scrollbar pr-1">
+            ${candidates.length === 0 ? `
+              <div class="text-xs text-slate-400 text-center py-4">Nessun altro tecnico disponibile per questo ruolo al momento.</div>
+            ` : candidates.map(c => {
+              const cost = Number(c.hireCost || 4.5).toFixed(1);
+              const diff = (c.rating || 80) - (curStaff.rating || 80);
+              return `
+                <div class="bg-f1bg border border-f1border/80 rounded-xl p-3 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-xs font-extrabold text-white truncate">${c.name}</div>
+                    <div class="text-[10px] text-slate-400 truncate">${c.specialty || 'Specialista F1'} · <span class="font-mono-num ${diff > 0 ? 'text-emerald-400' : (diff < 0 ? 'text-rose-400' : 'text-slate-400')}">${diff > 0 ? `+${diff}` : diff} vs attuale</span></div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span class="font-mono-num font-black text-sm text-amber-300">${c.rating}</span>
+                    <button type="button" onclick="hireStaffCandidate('${c.id}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-extrabold">
+                      Ingaggia (-€${cost}M)
+                    </button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
           </div>
         </div>
       </div>

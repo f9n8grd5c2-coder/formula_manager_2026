@@ -534,6 +534,272 @@ function createDefaultPitCrew(team = null) {
   };
 }
 
+function createDefaultTeamStaff(team = null) {
+  const preset = (team && typeof INITIAL_TEAM_STAFF !== 'undefined') ? INITIAL_TEAM_STAFF[team.id] : null;
+  if (preset) {
+    return JSON.parse(JSON.stringify(preset));
+  }
+  const prestige = team?.prestige ?? 78;
+  const baseRating = Math.max(75, Math.min(92, Math.round(74 + (prestige - 68) * 0.55)));
+  const tShort = team?.short || 'F1';
+  return {
+    headAero: { id: `ha_${team?.id || 'gen'}`, name: `Ing. ${tShort} Aero`, role: 'headAero', rating: baseRating, specialty: 'Sviluppo aerodinamico', upgradesUsed: 0 },
+    raceEngineer: { id: `re_${team?.id || 'gen'}`, name: `Ing. ${tShort} Pista`, role: 'raceEngineer', rating: baseRating, specialty: 'Setup & Strategia', upgradesUsed: 0 }
+  };
+}
+
+function createInitialStaffMarket(existingTeams = []) {
+  const pool = typeof STAFF_CANDIDATES_POOL !== 'undefined' ? JSON.parse(JSON.stringify(STAFF_CANDIDATES_POOL)) : [];
+  const hiredIds = new Set();
+  (existingTeams || []).forEach(t => {
+    if (t?.staff?.headAero?.id) hiredIds.add(t.staff.headAero.id);
+    if (t?.staff?.raceEngineer?.id) hiredIds.add(t.staff.raceEngineer.id);
+  });
+  return pool.filter(c => !hiredIds.has(c.id));
+}
+
+function getBoardConfidenceMeta(val) {
+  const v = Math.max(0, Math.min(100, Math.round(Number(val ?? 68))));
+  if (v >= 80) return { label: 'Entusiasta', color: 'text-emerald-400', barColor: 'bg-emerald-400', badgeBg: 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300' };
+  if (v >= 55) return { label: 'Solida', color: 'text-sky-300', barColor: 'bg-sky-400', badgeBg: 'bg-sky-500/20 border-sky-500/40 text-sky-300' };
+  if (v >= 32) return { label: 'Sotto Esame', color: 'text-amber-300', barColor: 'bg-amber-400', badgeBg: 'bg-amber-500/20 border-amber-500/40 text-amber-300' };
+  return { label: 'Rischio Esonero', color: 'text-red-400', barColor: 'bg-red-500', badgeBg: 'bg-red-500/20 border-red-500/40 text-red-300' };
+}
+
+function createEmptyCareerRecords(teamsList = [], driversList = []) {
+  const drivers = {};
+  const teams = {};
+  (teamsList || []).forEach(t => {
+    teams[t.id] = {
+      id: t.id,
+      name: t.name,
+      short: t.short,
+      color: t.color,
+      races: 0,
+      wins: Number(t.wins || 0),
+      podiums: Number(t.podiums || 0),
+      poles: 0,
+      fastestLaps: 0,
+      points: Number(t.points || 0)
+    };
+  });
+  (driversList || []).forEach(d => {
+    drivers[d.id] = {
+      id: d.id,
+      name: d.name,
+      code: d.code,
+      teamId: d.teamId || null,
+      races: 0,
+      wins: Number(d.wins || 0),
+      podiums: Number(d.podiums || 0),
+      poles: 0,
+      fastestLaps: Number(d.fastestLaps || 0),
+      points: Number(d.points || 0),
+      bestFinish: 99
+    };
+  });
+  return {
+    drivers,
+    teams,
+    bestComebacks: [],
+    teammateH2H: {
+      season: {},
+      allTimePairs: {}
+    }
+  };
+}
+
+function ensureCareerRecordsStructure() {
+  if (!gameState) return null;
+  if (!gameState.careerRecords || typeof gameState.careerRecords !== 'object') {
+    gameState.careerRecords = createEmptyCareerRecords(gameState.teams, [...(gameState.drivers || []), ...(gameState.freeAgents || [])]);
+  }
+  const cr = gameState.careerRecords;
+  cr.drivers = cr.drivers || {};
+  cr.teams = cr.teams || {};
+  if (!Array.isArray(cr.bestComebacks)) cr.bestComebacks = [];
+  if (!cr.teammateH2H || typeof cr.teammateH2H !== 'object') cr.teammateH2H = { season: {}, allTimePairs: {} };
+  cr.teammateH2H.season = cr.teammateH2H.season || {};
+  cr.teammateH2H.allTimePairs = cr.teammateH2H.allTimePairs || {};
+
+  (gameState.teams || []).forEach(t => {
+    if (!cr.teams[t.id]) {
+      cr.teams[t.id] = { id: t.id, name: t.name, short: t.short, color: t.color, races: 0, wins: 0, podiums: 0, poles: 0, fastestLaps: 0, points: 0 };
+    } else {
+      cr.teams[t.id].name = t.name;
+      cr.teams[t.id].short = t.short;
+      cr.teams[t.id].color = t.color;
+    }
+  });
+  [...(gameState.drivers || []), ...(gameState.freeAgents || [])].forEach(d => {
+    if (!cr.drivers[d.id]) {
+      cr.drivers[d.id] = { id: d.id, name: d.name, code: d.code, teamId: d.teamId || null, races: 0, wins: 0, podiums: 0, poles: 0, fastestLaps: 0, points: 0, bestFinish: 99 };
+    } else {
+      cr.drivers[d.id].name = d.name;
+      cr.drivers[d.id].code = d.code;
+      cr.drivers[d.id].teamId = d.teamId || cr.drivers[d.id].teamId;
+    }
+  });
+  return cr;
+}
+
+function updateTeammateH2HPair(teamId, winnerEntry, loserEntry, kind = 'race') {
+  const cr = ensureCareerRecordsStructure();
+  if (!cr || !winnerEntry || !loserEntry || winnerEntry.driverId === loserEntry.driverId) return;
+
+  if (teamId) {
+    const teamDrivers = (gameState.drivers || []).filter(d => d.teamId === teamId);
+    const d1 = teamDrivers[0] || winnerEntry;
+    const d2 = teamDrivers[1] || loserEntry;
+    const prev = cr.teammateH2H.season[teamId];
+    if (!prev || prev.d1Id !== d1.id || prev.d2Id !== d2.id) {
+      cr.teammateH2H.season[teamId] = {
+        teamId,
+        d1Id: d1.id,
+        d2Id: d2.id,
+        d1Name: d1.name,
+        d2Name: d2.name,
+        d1Code: d1.code,
+        d2Code: d2.code,
+        quali1: 0,
+        quali2: 0,
+        race1: 0,
+        race2: 0
+      };
+    }
+    const bucket = cr.teammateH2H.season[teamId];
+    if (kind === 'quali') {
+      if (winnerEntry.driverId === bucket.d1Id) bucket.quali1 += 1;
+      else if (winnerEntry.driverId === bucket.d2Id) bucket.quali2 += 1;
+    } else {
+      if (winnerEntry.driverId === bucket.d1Id) bucket.race1 += 1;
+      else if (winnerEntry.driverId === bucket.d2Id) bucket.race2 += 1;
+    }
+  }
+
+  const sortedPair = [winnerEntry, loserEntry].sort((a, b) => String(a.driverId).localeCompare(String(b.driverId)));
+  const pairKey = `${sortedPair[0].driverId}__${sortedPair[1].driverId}`;
+  if (!cr.teammateH2H.allTimePairs[pairKey]) {
+    cr.teammateH2H.allTimePairs[pairKey] = {
+      idA: sortedPair[0].driverId,
+      idB: sortedPair[1].driverId,
+      nameA: sortedPair[0].name,
+      nameB: sortedPair[1].name,
+      codeA: sortedPair[0].code,
+      codeB: sortedPair[1].code,
+      qualiA: 0,
+      qualiB: 0,
+      raceA: 0,
+      raceB: 0
+    };
+  }
+  const pairObj = cr.teammateH2H.allTimePairs[pairKey];
+  if (kind === 'quali') {
+    if (winnerEntry.driverId === pairObj.idA) pairObj.qualiA += 1;
+    else pairObj.qualiB += 1;
+  } else {
+    if (winnerEntry.driverId === pairObj.idA) pairObj.raceA += 1;
+    else pairObj.raceB += 1;
+  }
+}
+
+function recordCareerQualiResults(q) {
+  if (!gameState || !q || q.isSprint || q.careerRecorded) return;
+  q.careerRecorded = true;
+  const cr = ensureCareerRecordsStructure();
+  if (!cr) return;
+  const grid = Array.isArray(q.grid) ? q.grid : [];
+  if (!grid.length) return;
+
+  const poleRow = grid.find(g => g.qualPos === 1) || grid[0];
+  if (poleRow) {
+    if (cr.drivers[poleRow.driverId]) cr.drivers[poleRow.driverId].poles += 1;
+    if (cr.teams[poleRow.teamId]) cr.teams[poleRow.teamId].poles += 1;
+  }
+
+  const byTeam = {};
+  grid.forEach(g => {
+    if (!g.teamId) return;
+    byTeam[g.teamId] = byTeam[g.teamId] || [];
+    byTeam[g.teamId].push(g);
+  });
+  Object.entries(byTeam).forEach(([teamId, list]) => {
+    if (list.length < 2) return;
+    const sorted = [...list].sort((a, b) => (a.qualPos || 99) - (b.qualPos || 99));
+    updateTeammateH2HPair(teamId, sorted[0], sorted[1], 'quali');
+  });
+}
+
+function recordCareerRaceResults(race, classification, track) {
+  if (!gameState || !race || race.isSprint || race.careerRecorded) return;
+  race.careerRecorded = true;
+  const cr = ensureCareerRecordsStructure();
+  if (!cr) return;
+
+  const teamRaceCounted = new Set();
+  (classification || []).forEach(row => {
+    if (cr.drivers[row.driverId]) {
+      const dr = cr.drivers[row.driverId];
+      dr.races += 1;
+      dr.points += Number(row.pts || 0);
+      if (row.pos === 1) dr.wins += 1;
+      if (typeof row.pos === 'number' && row.pos <= 3) dr.podiums += 1;
+      if (typeof row.pos === 'number' && row.pos < (dr.bestFinish || 99)) dr.bestFinish = row.pos;
+      if (race.fastestLap?.driverId === row.driverId && row.pos !== 'SQ') dr.fastestLaps += 1;
+    }
+    if (cr.teams[row.teamId]) {
+      const tr = cr.teams[row.teamId];
+      if (!teamRaceCounted.has(row.teamId)) {
+        tr.races += 1;
+        teamRaceCounted.add(row.teamId);
+      }
+      tr.points += Number(row.pts || 0);
+      if (row.pos === 1) tr.wins += 1;
+      if (typeof row.pos === 'number' && row.pos <= 3) tr.podiums += 1;
+      if (race.fastestLap?.driverId === row.driverId && row.pos !== 'SQ') tr.fastestLaps += 1;
+    }
+    if (typeof row.pos === 'number' && typeof row.gridPos === 'number') {
+      const gain = row.gridPos - row.pos;
+      if (gain >= 3) {
+        const tm = getTeam(row.teamId);
+        cr.bestComebacks.push({
+          gain,
+          driverId: row.driverId,
+          name: row.name,
+          code: row.code,
+          teamId: row.teamId,
+          teamShort: tm?.short || '',
+          teamColor: row.teamColor || tm?.color || '#38bdf8',
+          fromGrid: row.gridPos,
+          toPos: row.pos,
+          round: gameState.round || 1,
+          season: gameState.season || 2026,
+          gpName: track?.name || ''
+        });
+      }
+    }
+  });
+
+  if (cr.bestComebacks.length > 1) {
+    cr.bestComebacks.sort((a, b) => (b.gain - a.gain) || (a.toPos - b.toPos) || (b.season - a.season));
+    if (cr.bestComebacks.length > 10) cr.bestComebacks.length = 10;
+  }
+
+  const byTeam = {};
+  (classification || []).forEach((row, idx) => {
+    if (!row.teamId) return;
+    byTeam[row.teamId] = byTeam[row.teamId] || [];
+    byTeam[row.teamId].push({ ...row, _orderIdx: idx });
+  });
+  Object.entries(byTeam).forEach(([teamId, list]) => {
+    if (list.length < 2) return;
+    const sorted = [...list].sort((a, b) => a._orderIdx - b._orderIdx);
+    if (typeof sorted[0].pos === 'number' || typeof sorted[1].pos === 'number') {
+      updateTeammateH2HPair(teamId, sorted[0], sorted[1], 'race');
+    }
+  });
+}
+
 function getTeamCarDriversMap(teamId) {
   if (!gameState || !teamId) return { 1: null, 2: null };
   const teamDrivers = (gameState.drivers || []).filter(d => d.teamId === teamId);
@@ -843,10 +1109,12 @@ function stopAllLoops() {
 }
 
 function getTeam(teamId) {
+  if (!gameState || !Array.isArray(gameState.teams)) return null;
   return gameState.teams.find(t => t.id === teamId) || gameState.teams[0];
 }
 
 function getUserTeam() {
+  if (!gameState) return null;
   return getTeam(gameState.userTeamId);
 }
 
@@ -1487,6 +1755,11 @@ function ensureMarketAndAiDefaults() {
   if (!gameState.lastMonthlyBillingYm) {
     gameState.lastMonthlyBillingYm = (gameState.currentDate || '2026-02-23').slice(0, 7);
   }
+  if (typeof gameState.boardConfidence !== 'number') gameState.boardConfidence = 68;
+  if (!Array.isArray(gameState.boardHistory)) gameState.boardHistory = [];
+  if (typeof gameState.boardLastNote !== 'string') gameState.boardLastNote = '';
+  if (!Array.isArray(gameState.offSeasonJobOffers)) gameState.offSeasonJobOffers = [];
+  if (typeof gameState.boardSacked !== 'boolean') gameState.boardSacked = false;
 
   const orderedForAtr = getTeamsOrderedForAtrRank(gameState.teams);
   (gameState.teams || []).forEach(t => {
@@ -1531,7 +1804,15 @@ function ensureMarketAndAiDefaults() {
     if (!t.pitCrew || typeof t.pitCrew.skill !== 'number') {
       t.pitCrew = createDefaultPitCrew(t);
     }
+    if (!t.staff || !t.staff.headAero || !t.staff.raceEngineer) {
+      t.staff = createDefaultTeamStaff(t);
+    }
   });
+
+  if (!Array.isArray(gameState.staffMarket)) {
+    gameState.staffMarket = createInitialStaffMarket(gameState.teams);
+  }
+  ensureCareerRecordsStructure();
 
   const initDriverDefaults = (d) => {
     if (!d.trainingXp) d.trainingXp = createDefaultTrainingXp();
@@ -1542,6 +1823,15 @@ function ensureMarketAndAiDefaults() {
     if (!Array.isArray(d.formStreak)) d.formStreak = [];
     if (typeof d.lowMoraleStreak !== 'number') d.lowMoraleStreak = 0;
     if (typeof d.ovrFloat !== 'number') d.ovrFloat = Number(d.ovr || 80);
+    if (!d.attrFloats || typeof d.attrFloats.pace !== 'number') {
+      d.attrFloats = {
+        pace: Number(d.pace ?? d.ovr ?? 80),
+        cons: Number(d.cons ?? d.ovr ?? 80),
+        tyreMgmt: Number(d.tyreMgmt ?? d.ovr ?? 80)
+      };
+    }
+    if (typeof d.eliteBreakthroughStreak !== 'number') d.eliteBreakthroughStreak = 0;
+    if (typeof d.breakthroughPotentialGained !== 'number') d.breakthroughPotentialGained = 0;
     if (typeof d.weeklyFocus === 'undefined') d.weeklyFocus = null;
     if (typeof d.weeklyFocusDay !== 'number') d.weeklyFocusDay = 0;
     if (typeof d.psychShield !== 'boolean') d.psychShield = false;
@@ -1581,7 +1871,8 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
       wins: 0,
       podiums: 0,
       carComponentPools: createDefaultCarComponentPools(),
-      pitCrew: createDefaultPitCrew(t)
+      pitCrew: createDefaultPitCrew(t),
+      staff: createDefaultTeamStaff(t)
     };
   });
   const orderedInitAtr = getTeamsOrderedForAtrRank(rawTeams);
@@ -1607,6 +1898,13 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
       formStreak: [],
       lowMoraleStreak: 0,
       ovrFloat: Number(d.ovr || 80),
+      attrFloats: {
+        pace: Number(d.pace ?? d.ovr ?? 80),
+        cons: Number(d.cons ?? d.ovr ?? 80),
+        tyreMgmt: Number(d.tyreMgmt ?? d.ovr ?? 80)
+      },
+      eliteBreakthroughStreak: 0,
+      breakthroughPotentialGained: 0,
       weeklyFocus: null,
       weeklyFocusDay: 0,
       psychShield: false,
@@ -1633,6 +1931,13 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
       formStreak: [],
       lowMoraleStreak: 0,
       ovrFloat: Number(fa.ovr || 78),
+      attrFloats: {
+        pace: Number(fa.pace ?? fa.ovr ?? 78),
+        cons: Number(fa.cons ?? fa.ovr ?? 78),
+        tyreMgmt: Number(fa.tyreMgmt ?? fa.ovr ?? 78)
+      },
+      eliteBreakthroughStreak: 0,
+      breakthroughPotentialGained: 0,
       weeklyFocus: null,
       weeklyFocusDay: 0,
       psychShield: false,
@@ -1671,6 +1976,11 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     marketTabSection: 'grid',
     lastAiSillySeasonRound: 0,
     paddockPressure: 62,
+    boardConfidence: 68,
+    boardHistory: [],
+    boardLastNote: '',
+    offSeasonJobOffers: [],
+    boardSacked: false,
     budgetCap: BUDGET_CAP_2026,
     capSpent: 0.0,
     nextSeasonResearchInvested: 0.0,
@@ -1683,6 +1993,7 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     teams,
     drivers,
     freeAgents,
+    staffMarket: createInitialStaffMarket(teams),
     garageParts,
     rivalries: seedInitialRivalries(drivers),
     pendingUpgrades: [],
@@ -1690,6 +2001,7 @@ function createInitialState(selectedTeamId, selectedSponsorId = 'apex_tech') {
     pendingUpgradeConfirm: null,
     completedRounds: [],
     hallOfFame: [],
+    careerRecords: createEmptyCareerRecords(teams, [...drivers, ...freeAgents]),
     archivedSeasonReports: {},
     unreadUpgradesCount: 0,
     unreadHqCount: 0,
